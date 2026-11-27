@@ -230,6 +230,34 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
 .status-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; font-size: 12px; color: var(--body); }
 .status-legend span { display: inline-flex; align-items: center; gap: 6px; }
 
+/* Room assignment: new boards, placing a board, moving / removing it */
+.small-btn { padding: 5px 10px; border-radius: var(--radius-ctl); border: 1px solid var(--border); background: var(--card);
+  color: var(--ink); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.small-btn:hover { background: var(--chip); }
+.small-btn.primary { background: var(--btn); color: var(--btn-fg); border-color: transparent; }
+.small-btn.primary:hover { opacity: 0.88; background: var(--btn); }
+.small-btn:disabled { opacity: 0.5; cursor: default; }
+.new-boards { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--warn-ink); }
+.new-boards h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+.new-boards > p { margin: 0 0 8px; font-size: 12px; }
+.new-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.new-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 8px;
+  border-radius: var(--radius-ctl); background: var(--card); color: var(--ink); }
+.new-list code { display: block; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.new-list .nb-vals { display: block; font-size: 12px; color: var(--body); margin-top: 2px; }
+.place-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; background: var(--btn); color: var(--btn-fg); font-size: 13px; }
+.place-bar code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+.place-bar .small-btn { background: transparent; color: var(--btn-fg); border-color: color-mix(in srgb, var(--btn-fg) 35%, transparent); }
+.place-bar .small-btn:hover { background: color-mix(in srgb, var(--btn-fg) 14%, transparent); }
+.room-note { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--bad-bg); color: var(--bad); font-size: 13px; }
+.room-btn.free .vals { color: var(--ok); font-weight: 600; }
+.room-btn:disabled { opacity: 0.45; cursor: default; }
+.room-btn:disabled:hover { background: transparent; }
+.board-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--body); }
+.board-actions:empty { display: none; }
+.board-actions .label { flex-basis: 100%; }
+
 /* Selected room heading */
 .room-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; padding-top: 8px; }
 .room-head h2 { font-family: var(--font-num); font-weight: 400; font-size: 36px; line-height: 1; margin: 0; }
@@ -289,6 +317,11 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
         <h2>Floor plan</h2>
         <div class="seg floor-seg" role="group" aria-label="Floor" id="floor"></div>
       </div>
+      <div class="place-bar" id="place-bar" role="status" hidden>
+        <span id="place-text"></span>
+        <button type="button" class="small-btn" id="place-cancel">Cancel</button>
+      </div>
+      <p class="room-note" id="room-note" role="alert" hidden></p>
       <div class="building-body">
         <div class="stage" id="stage" tabindex="0" role="img" aria-label="3D floor plan">
           <canvas id="plan"></canvas>
@@ -302,6 +335,11 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
           <div class="tooltip" id="stage-tip" hidden></div>
         </div>
         <div class="rooms">
+          <section class="new-boards" id="new-boards" aria-labelledby="new-title" hidden>
+            <h3 id="new-title">New boards</h3>
+            <p>Not in a room yet. Choose <b>Place</b>, then click a free room.</p>
+            <ul class="new-list" id="new-list"></ul>
+          </section>
           <p class="rooms-summary" id="rooms-summary"></p>
           <ul class="room-list" id="room-list" aria-label="Rooms on this floor"></ul>
           <div class="status-legend" aria-hidden="true">
@@ -399,6 +437,7 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
           <span class="chip" id="sensor-chip" data-s="ok"><span class="dot"></span><span>Online</span></span>
         </div>
         <dl class="facts" id="facts"></dl>
+        <div class="board-actions" id="board-actions"></div>
       </article>
     </section>
   </main>
@@ -445,15 +484,14 @@ const FLOORS = [
 const BUILDING = { w: 15, d: 10 };   // footprint in metres
 
 // Every room has a unique id (floor letter + number). rect = [x, y, width, depth] in metres.
-// device is the DEVICE_ID of the room's ESP32 (it publishes to sensors/<device>/data);
-// rooms without one are shown as "No sensor". An ESP32 whose id is not listed here is put in a
-// random free room for now (remembered by this browser, see autoPlace). To give it a fixed room,
-// put its id here; the id is printed on the serial monitor when the board starts.
+// Which ESP32 is in which room is NOT written here: it is saved in the database (devices table)
+// and chosen on the dashboard. A board without a room is listed under "New boards" until someone
+// places it. room.device is filled in from the database when the page loads.
 const ROOMS = [
   { id: "B01", floor: "B", name: "Garage",       rect: [0, 0, 9, 10] },
   { id: "B02", floor: "B", name: "Storage",      rect: [9, 0, 6, 5] },
   { id: "B03", floor: "B", name: "Boiler room",  rect: [9, 5, 6, 5] },
-  { id: "G01", floor: "G", name: "Living room",  rect: [0, 0, 7, 6],   device: "esp32-room1" },
+  { id: "G01", floor: "G", name: "Living room",  rect: [0, 0, 7, 6] },
   { id: "G02", floor: "G", name: "Kitchen",      rect: [7, 0, 4, 6] },
   { id: "G03", floor: "G", name: "Dining room",  rect: [11, 0, 4, 6] },
   { id: "G04", floor: "G", name: "Study",        rect: [0, 6, 5, 4] },
@@ -467,35 +505,115 @@ const ROOMS = [
   { id: "F05", floor: "F", name: "Office",       rect: [0, 6, 6, 4] },
   { id: "F06", floor: "F", name: "Guest room",   rect: [10, 5, 5, 5] },
 ];
-// ?device=<id> points the living room at another ESP32, as before
-if (params.get("device")) ROOMS.find((r) => r.id === "G01").device = params.get("device");
-// history: one entry per live MQTT message; stored: points from the database per range
-for (const r of ROOMS) Object.assign(r, { history: [], stored: {}, lastTick: null, boardOffline: false });
+// A board's data: history = one entry per live MQTT message; stored = points from the database per range.
+// It lives on the room the board is in, and moves with the board when the board changes room.
+const DATA_KEYS = ["history", "stored", "lastTick", "boardOffline"];
+const blankData = () => ({ history: [], stored: {}, lastTick: null, boardOffline: false });
+for (const r of ROOMS) Object.assign(r, { device: null }, blankData());
 const ROOM = Object.fromEntries(ROOMS.map((r) => [r.id, r]));
 const FLOOR = Object.fromEntries(FLOORS.map((f) => [f.id, f]));
-const BY_DEVICE = Object.fromEntries(ROOMS.filter((r) => r.device).map((r) => [r.device, r]));
+const BY_DEVICE = {};   // device id -> the room it is in
+const NEW = {};         // device id -> { device, ...data } for boards without a room ("New boards")
 const roomsOn = (floorId) => ROOMS.filter((r) => r.floor === floorId);
 
 const $ = (id) => document.getElementById(id);
+// Device ids come from MQTT topics, which anyone on the network can choose: never put one into the page as HTML.
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
 };
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-// Temporary until rooms are assigned properly: a device that is not in ROOMS gets a random free
-// room. The choice is saved in this browser so the board stays in the same room after a reload.
-const placed = (() => { try { return JSON.parse(store.get("autoRooms")) || {}; } catch { return {}; } })();
-function autoPlace(device) {
-  const free = ROOMS.filter((r) => !r.device);
-  if (!free.length) return null;
-  const room = free.find((r) => r.id === placed[device]) ?? free[Math.floor(Math.random() * free.length)];
-  room.device = device;
-  room.auto = true;
-  BY_DEVICE[device] = room;
-  placed[device] = room.id;
-  store.set("autoRooms", JSON.stringify(placed));
-  return room;
+/* ---------- Which board is in which room ---------- */
+
+// Where a board's data currently lives: its room, or its "New boards" entry.
+const holderOf = (device) => BY_DEVICE[device] ?? NEW[device] ?? null;
+// A new board seen for the first time (live reading or database): it waits under "New boards".
+function addNewBoard(device) {
+  return holderOf(device) ?? (NEW[device] = { device, ...blankData() });
+}
+
+// Moves a board, with its readings, into room roomId, or back to "New boards" (roomId = null).
+// Only changes this page; assign() saves it in the database first.
+function placeLocal(device, roomId) {
+  const from = holderOf(device), to = roomId ? ROOM[roomId] : null;
+  if (to && to.device && to.device !== device) return false;   // someone else is in that room
+  if (from && from === to) return true;
+  const data = from ? Object.fromEntries(DATA_KEYS.map((k) => [k, from[k]])) : blankData();
+  if (BY_DEVICE[device]) { Object.assign(BY_DEVICE[device], { device: null }, blankData()); delete BY_DEVICE[device]; }
+  delete NEW[device];
+  if (to) { Object.assign(to, { device }, data); BY_DEVICE[device] = to; }
+  else NEW[device] = { device, ...data };
+  return true;
+}
+
+// The list from /api/devices: [{device, last_seen, room}]. Brings this page in line with the database,
+// e.g. after another computer moved a board. Out of their old rooms first, so two boards can swap.
+function applyAssignments(list) {
+  const want = list.map((d) => [d.device, ROOM[d.room] ? d.room : null]);
+  for (const [device, room] of want) {
+    if (!holderOf(device) || (BY_DEVICE[device]?.id ?? null) !== room) placeLocal(device, null);
+  }
+  for (const [device, room] of want) if (room) placeLocal(device, room);
+  for (const d of list) {
+    const h = holderOf(d.device);
+    if (h && h.lastTick == null && d.last_seen) h.lastTick = Date.parse(d.last_seen);
+  }
+  if (state.placing && !holderOf(state.placing)) state.placing = null;
+}
+
+// Saves the choice in the database (api.py), then shows it. roomId = null takes the board out.
+async function assign(device, roomId) {
+  if (state.saving) return;
+  state.saving = true; render();
+  try {
+    const res = await fetch(`${CFG.api}/api/devices/room`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device, room: roomId }),
+    });
+    const answer = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(answer.error || `HTTP ${res.status}`);
+    placeLocal(device, roomId);
+    state.placing = null;
+    showNote(null);
+    if (roomId) { selectRoom(roomId); loadStored(ROOM[roomId], "24h").then(render, () => {}); }
+  } catch (e) {
+    showNote(`Could not save the room: ${e.message === "Failed to fetch" ? "api.py does not answer" : e.message}`);
+    syncRooms();   // e.g. another computer took that room a moment ago
+  } finally {
+    state.saving = false;
+    render();
+  }
+}
+
+let noteTimer = 0;
+function showNote(text) {
+  $("room-note").textContent = text ?? "";
+  $("room-note").hidden = !text;
+  clearTimeout(noteTimer);
+  if (text) noteTimer = setTimeout(() => showNote(null), 8000);
+}
+
+function startPlacing(device) {
+  state.placing = state.placing === device ? null : device;
+  showNote(null);
+  render();
+}
+// A click on a room (plan or list) while a board is being placed.
+function placeInto(roomId) {
+  const room = ROOM[roomId];
+  if (room.device) return showNote(`${room.name} already has a board (${room.device}). Choose a free room.`);
+  assign(state.placing, roomId);
+}
+
+// Every 30 seconds, pick up changes made on another computer or phone.
+async function syncRooms() {
+  try {
+    applyAssignments(await getJSON("/api/devices"));
+    if (state.stored.s === "ok") await Promise.all(ROOMS.filter((r) => r.device).map((r) => loadStored(r, "24h")));
+    render();
+  } catch (e) { console.warn("Rooms:", e.message); }
 }
 
 const startRoom = ROOM[location.hash.slice(1)] ?? ROOM[store.get("room")] ?? ROOM.G01;
@@ -504,7 +622,8 @@ const state = {
   range: RANGES[store.get("range")] ? store.get("range") : "24h",
   room: startRoom.id,
   floor: startRoom.floor,
-  unknown: new Set(),   // device ids that sent data but found no free room
+  placing: null,        // device id of the board being put in a room (click a free room), or null
+  saving: false,        // a room change is being saved
   stored: { s: "loading" },   // history from the database: loading | ok | error
   conn: "connecting",   // broker connection: connecting | connected | reconnecting | error
   connError: "",
@@ -540,15 +659,13 @@ async function loadStored(room, range) {
   }));
 }
 
-// Every device the database knows gets a room (even if it is unplugged now). All rooms load the
-// last 24 hours (floor plan, Today and trends use them); the selected room also loads its chart range.
+// Every device the database knows goes to its saved room, or under "New boards" if it has none
+// (also boards that are unplugged now). All rooms load the last 24 hours (floor plan, Today and
+// trends use them); the selected room also loads its chart range.
 async function loadHistory() {
   try {
     const known = await getJSON("/api/devices");
-    for (const { device, last_seen } of known) {
-      const room = BY_DEVICE[device] ?? autoPlace(device);
-      if (room && room.lastTick == null) room.lastTick = Date.parse(last_seen);
-    }
+    applyAssignments(known);
     await Promise.all(ROOMS.filter((r) => r.device).map((r) => loadStored(r, "24h")));
     await loadStored(sel(), state.range);
     state.stored = { s: "ok", devices: known.length };
@@ -576,25 +693,13 @@ function setBrokerText() {
     reconnecting: "connection lost, retrying…",
     error: `error: ${state.connError}`,
   }[state.conn];
-  const auto = ROOMS.filter((r) => r.auto)
-    .map((r) => `<code>${r.device}</code> → ${r.name} (${r.id})`).join(", ");
-  const unknown = state.unknown.size
-    ? ` · no free room for: <code>${[...state.unknown].join("</code>, <code>")}</code>` : "";
-  $("broker-text").innerHTML = `MQTT broker <code>${CFG.broker}</code> · <b>${label}</b> · topic <code>${TOPIC}</code>` +
-    (auto ? ` · placed automatically: ${auto}` : "") + unknown;
+  $("broker-text").innerHTML = `MQTT broker <code>${CFG.broker}</code> · <b>${label}</b> · topic <code>${TOPIC}</code>`;
 }
 
+// A reading goes to the board's room, or to its "New boards" entry (a board seen for the first time).
 function onReading(topic, payload) {
   const device = topic.split("/")[1];
-  let room = BY_DEVICE[device];
-  if (!room) {
-    room = autoPlace(device);
-    if (!room) {
-      if (!state.unknown.has(device)) { state.unknown.add(device); setBrokerText(); }
-      return;
-    }
-    setBrokerText();
-  }
+  const room = addNewBoard(device);
   let data;
   try { data = JSON.parse(payload); } catch { return console.warn("Not JSON:", payload); }
   const temp = Number(data.temperature), hum = Number(data.humidity);
@@ -609,9 +714,10 @@ function onReading(topic, payload) {
 }
 
 // "online" / "offline" from the board (offline is published by the broker when the board vanishes).
-// Only for boards that already have a room: a reading places a new board, a status message does not.
+// Only for boards the page already knows: a reading adds a new board, a status message does not
+// (the broker keeps an old board's last "offline" forever, which would list boards long gone).
 function onStatus(topic, payload) {
-  const room = BY_DEVICE[topic.split("/")[1]];
+  const room = holderOf(topic.split("/")[1]);
   if (!room) return;
   room.boardOffline = payload.trim() === "offline";
   render();
@@ -970,7 +1076,9 @@ function renderWaiting(room) {
   setChip($("verdict-chip"), "off", noSensor ? "No sensor" : seen ? "Offline" : "Waiting");
   $("verdict-title").textContent = noSensor ? "No sensor here yet" : seen ? "No recent data" : "Waiting for data";
   $("verdict-text").textContent = noSensor
-    ? `Flash an ESP32 with its own DEVICE_ID, then add that id to room ${room.id} in the ROOMS list in dashboard/index.html.`
+    ? (Object.keys(NEW).length
+      ? "A board is waiting under New boards: put it here with the button in the Sensor card below, or choose Place next to it."
+      : "Power up an ESP32: when its first reading arrives it is listed under New boards, and you can put it in this room.")
     : seen ? `This sensor's last reading was ${new Date(seen).toLocaleString()}. Check that the ESP32 has power and is connected to WiFi.`
     : state.conn === "connected"
       ? `Connected to the broker. The first reading should arrive within ${CFG.intervalSec} seconds.`
@@ -990,9 +1098,9 @@ function renderWaiting(room) {
   const row = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
   $("facts").innerHTML =
     row("Room", `<code>${room.id}</code> · ${FLOOR[room.floor].name}`) +
-    (noSensor ? row("Device", "none yet") : row("Device", room.device) +
+    (noSensor ? row("Device", "none yet") : row("Device", esc(room.device)) +
       row("Sensor", `${CFG.sensor} on GPIO ${CFG.pin}`) +
-      row("MQTT topic", `<code>sensors/${room.device}/data</code>`));
+      row("MQTT topic", `<code>sensors/${esc(room.device)}/data</code>`));
 }
 
 function render() {
@@ -1000,6 +1108,9 @@ function render() {
   // building overview + selected room heading
   renderFloors();
   renderRooms();
+  renderNewBoards();
+  renderPlaceBar();
+  renderBoardActions();
   $("room-eyebrow").innerHTML = `${FLOOR[room.floor].name} · Room <code>${room.id}</code>`;
   $("room-name").textContent = room.name;
 
@@ -1099,9 +1210,9 @@ function renderFacts(pts, now, off) {
     row(now - state.openedAt < HOUR ? "Readings since page opened" : "Readings, last hour", `<span class="num">${gotHour} of ${expected}</span>`) +
     row("Gaps, last 24 hours", gapText) +
     row("Room", `<code>${room.id}</code> · ${FLOOR[room.floor].name}`) +
-    row("Device", `${room.device}` + (room.auto ? " · placed here automatically" : "")) +
+    row("Device", `${esc(room.device)}`) +
     row("Sensor", `${CFG.sensor} on GPIO ${CFG.pin}`) +
-    row("MQTT topic", `<code>sensors/${room.device}/data</code>`);
+    row("MQTT topic", `<code>sensors/${esc(room.device)}/data</code>`);
 }
 
 /* ---------- Floor picker + room list ---------- */
@@ -1134,9 +1245,13 @@ function renderRooms() {
   }
   for (const b of list.querySelectorAll("button")) {
     const r = ROOM[b.dataset.room], s = roomStatus(r), cur = latest(r);
+    const free = !!state.placing && !r.device;
     b.setAttribute("aria-pressed", String(r.id === state.room));
+    b.classList.toggle("free", free);
+    b.disabled = !!state.placing && !free;   // while placing, only free rooms can be chosen
     b.querySelector(".sdot").dataset.s = s;
-    b.querySelector(".vals").innerHTML = s === "none" || s === "off" ? statusText(r, s)
+    b.querySelector(".vals").innerHTML = free ? "Put here"
+      : s === "none" || s === "off" ? statusText(r, s)
       : `<b class="num">${tempStr(cur.temp)}</b> · <span class="num">${fmt(cur.hum, 0)}%</span>`;
   }
   const sensors = ROOMS.filter((r) => r.device).length;
@@ -1147,6 +1262,56 @@ function renderRooms() {
 }
 
 const statusText = (r, s) => (s === "none" ? "No sensor" : latest(r) ? "Offline" : "Waiting");
+
+/* ---------- New boards, placing, moving ---------- */
+
+// Like the room list: rebuilt only when the boards or the buttons change, values updated in place.
+function renderNewBoards() {
+  const boards = Object.values(NEW).sort((a, b) => a.device.localeCompare(b.device));
+  $("new-boards").hidden = !boards.length;
+  const list = $("new-list");
+  const key = boards.map((b) => b.device).join(",") + `|${state.placing}|${state.saving}`;
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.innerHTML = boards.map((b) => {
+      const on = state.placing === b.device;
+      return `<li><span><code>${esc(b.device)}</code><span class="nb-vals"></span></span>` +
+        `<button type="button" class="small-btn${on ? "" : " primary"}" data-place="${esc(b.device)}"${state.saving ? " disabled" : ""}>${on ? "Cancel" : "Place"}</button></li>`;
+    }).join("");
+  }
+  list.querySelectorAll(".nb-vals").forEach((el, i) => {
+    const b = boards[i], cur = latest(b);
+    el.textContent = cur && !isOffline(b) ? `${tempStr(cur.temp)} · ${fmt(cur.hum, 0)}% · live`
+      : b.lastTick ? `Offline · last reading ${ago(Date.now() - b.lastTick)}` : "Waiting for a reading";
+  });
+}
+
+function renderPlaceBar() {
+  $("place-bar").hidden = !state.placing;
+  $("stage").classList.toggle("placing", !!state.placing);
+  if (!state.placing) return;
+  const free = roomsOn(state.floor).filter((r) => !r.device).length;
+  $("place-text").innerHTML = state.saving ? `Saving <code>${esc(state.placing)}</code>…`
+    : `Choose a room for <code>${esc(state.placing)}</code>: click a green room on the plan or in the list.` +
+      (free ? "" : ` No free room on the ${FLOOR[state.floor].name.toLowerCase()}, try another floor.`);
+}
+
+// Buttons under the selected room's facts (kept out of #facts, which is rebuilt on every reading).
+function renderBoardActions() {
+  const room = sel(), waiting = Object.keys(NEW).sort();
+  const key = `${room.id}|${room.device}|${waiting}|${state.placing}|${state.saving}`;
+  const box = $("board-actions");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  const dis = state.saving || state.placing ? " disabled" : "";
+  box.innerHTML = room.device
+    ? `<button type="button" class="small-btn" data-act="move" data-device="${esc(room.device)}"${dis}>Move to another room</button>` +
+      `<button type="button" class="small-btn" data-act="remove" data-device="${esc(room.device)}"${dis}>Take out of room</button>`
+    : waiting.length
+      ? `<span class="label">Put a new board in ${room.name}:</span>` + waiting.map((d) =>
+          `<button type="button" class="small-btn primary" data-act="put" data-device="${esc(d)}"${dis}>Put <code>${esc(d)}</code> here</button>`).join("")
+      : "";
+}
 
 function selectRoom(id) {
   const room = ROOM[id];
@@ -1349,9 +1514,11 @@ function drawPlan(time) {
       const [x, y, w, d] = r.rect;
       const s = active ? statuses[r.id] : null;
       const isSel = active && r.id === state.room, isHov = active && view.hover === r.id;
+      const free = active && state.placing && !r.device;   // placing a board: free rooms glow green
       const tinted = s && s !== "none";
-      const k = isSel ? (tinted ? 0.3 + 0.12 * pulse : 0.1) : isHov ? (tinted ? 0.26 : 0.08) : tinted ? 0.15 : 0;
-      const tint = tinted ? P[s] : P.ink;
+      const k = free ? (isHov ? 0.42 : 0.16 + 0.12 * pulse)
+        : isSel ? (tinted ? 0.3 + 0.12 * pulse : 0.1) : isHov ? (tinted ? 0.26 : 0.08) : tinted ? 0.15 : 0;
+      const tint = free ? P.ok : tinted ? P[s] : P.ink;
       poly(ctx, [cam.p(x, y, z), cam.p(x + w, y, z), cam.p(x + w, y + d, z), cam.p(x, y + d, z)], rgb(mix(P.card, tint, k)), rgb(mix(P.border, P.ink, 0.08)));
       if (isSel) {
         const m = 0.35;   // dashed "marching" outline just inside the walls
@@ -1397,7 +1564,7 @@ function drawPlan(time) {
   for (const { r, anchor, base } of labels) {
     const s = statuses[r.id], cur = latest(r), isSel = r.id === state.room;
     const noData = s === "none" || s === "off";
-    const vals = noData ? statusText(r, s) : `${tempStr(cur.temp)} · ${fmt(cur.hum, 0)}%`;
+    const vals = state.placing && !r.device ? "Put here" : noData ? statusText(r, s) : `${tempStr(cur.temp)} · ${fmt(cur.hum, 0)}%`;
     const dot = s === "none" ? null : rgb(P[s]);
     if (isSel) {
       const lift = reduceMotion ? 26 : 26 + 3 * Math.sin(time / 420);
@@ -1407,7 +1574,7 @@ function drawPlan(time) {
       const rect = pill(ctx, anchor[0], anchor[1] - lift, `${r.name}  ${vals}`, { size: 12, bold: true, bg: rgb(P.btn), fg: rgb(P.btnFg), dot });
       view.labels.push({ id: r.id, rect });
     } else {
-      const text = s === "none" ? r.id : noData ? statusText(r, s) : tempStr(cur.temp);
+      const text = state.placing && !r.device ? "Put here" : s === "none" ? r.id : noData ? statusText(r, s) : tempStr(cur.temp);
       const rect = pill(ctx, anchor[0], anchor[1], text, { size: 11, bold: s !== "none", title: r.name, titleFg: rgb(P.body), bg: rgb(P.card), fg: rgb(s === "none" ? P.muted : P.ink), border: rgb(P.border), dot });
       view.labels.push({ id: r.id, rect });
     }
@@ -1470,7 +1637,9 @@ function showStageTip(id, x, y) {
   const tip = $("stage-tip");
   if (!id) { tip.hidden = true; return; }
   const r = ROOM[id], s = roomStatus(r), cur = latest(r);
-  tip.innerHTML = `<span class="t">${r.id} · ${FLOOR[r.floor].name}</span><b>${r.name}</b>` + (s === "none"
+  tip.innerHTML = `<span class="t">${r.id} · ${FLOOR[r.floor].name}</span><b>${r.name}</b>` + (state.placing
+    ? `<span class="t">${r.device ? `Has a board (${esc(r.device)})` : `Click to put ${esc(state.placing)} here`}</span>`
+    : s === "none"
     ? `<span class="t">No sensor yet</span>`
     : s === "off" && !cur ? `<span class="t">Waiting for the first reading</span>`
     : s === "off" ? `<span class="t">Offline · last reading ${ago(Date.now() - lastSeen(r))}</span>`
@@ -1514,7 +1683,7 @@ function bindStage() {
     stage.classList.remove("dragging");
     if (d && !d.moved && e.type === "pointerup") {
       const id = hitTest(...local(e));
-      if (id) selectRoom(id);
+      if (id) state.placing ? placeInto(id) : selectRoom(id);
     }
   };
   stage.addEventListener("pointerup", end);
@@ -1567,7 +1736,23 @@ function bindStage() {
   if (!view.auto) $("auto-spin").setAttribute("aria-pressed", "false");
 
   $("floor").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) selectFloor(b.dataset.floor); });
-  $("room-list").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) selectRoom(b.dataset.room); });
+  $("room-list").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) state.placing ? placeInto(b.dataset.room) : selectRoom(b.dataset.room);
+  });
+
+  // Room assignment buttons
+  $("new-list").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) startPlacing(b.dataset.place); });
+  $("place-cancel").addEventListener("click", () => startPlacing(null));
+  $("board-actions").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    const device = b.dataset.device;
+    if (b.dataset.act === "move") startPlacing(device);
+    else if (b.dataset.act === "remove") assign(device, null);
+    else if (b.dataset.act === "put") assign(device, state.room);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.placing) startPlacing(null); });
 
   new IntersectionObserver(([en]) => { view.visible = en.isIntersecting; }).observe(stage);
   readPalette();
@@ -1666,6 +1851,7 @@ loadHistory();
 // Redraw every few seconds so "x s ago", the offline state and the chart's time axis stay current
 // even when no message arrives (that silence is how a dead sensor shows up).
 setInterval(render, CFG.intervalSec * 1000);
+setInterval(syncRooms, 30 * 1000);   // room changes made on another computer or phone
 setInterval(() => {
   if (sel().history.length && !isOffline()) $("live-text").innerHTML = `<b>Live</b> · updated ${ago(Date.now() - lastSeen())}`;
 }, 1000);

@@ -138,8 +138,12 @@ Override it with the `IOT_DB_DSN` environment variable (for example when Postgre
 python api.py
 ```
 
-It only reads, so readings keep being saved by `subscriber.py` even if `api.py` is stopped. Try it:
-`http://localhost:8000/api/devices` and `http://localhost:8000/api/history?device=<id>&range=24h`
+It only reads the readings, so they keep being saved by `subscriber.py` even if `api.py` is stopped. The one
+thing it writes is the `devices` table (which board is in which room, chosen on the dashboard). When it starts it
+runs `schema.sql` by itself, so a database created before this table existed gets it without any extra step;
+the first time, `esp32-room1` is put in the Living room (`G01`). Try it:
+`http://localhost:8000/api/devices` (each board with its last reading and its room) and
+`http://localhost:8000/api/history?device=<id>&range=24h`
 (`range` is `1h`, `24h` or `7d`: averages per 1 minute, 5 minutes or 1 hour, with min and max).
 
 ### 6. The ESP32
@@ -207,16 +211,19 @@ With `api.py` running, open **http://localhost:8000** on the computer running Mo
 **connected** and "History: from the database". (Opening `dashboard/index.html` as a file also works on
 that computer; then the history comes from `http://localhost:8000`.)
 At the top is a rotatable 3D floor plan (3 floors, 16 rooms, each with a unique id such as `G01`).
-The dashboard subscribes to `sensors/+/data` and shows each reading in the room whose `device` matches
-the ESP32's device id. For now, a board whose id is not in the `ROOMS` list in `dashboard/index.html` is
-put in a random free room; the browser remembers it, and the bar at the top shows where each board went.
-To give a board a fixed room, set that room's `device` to the board's id.
+The dashboard subscribes to `sensors/+/data` and shows each reading in the room the board was put in.
+**Putting a board in a room:** a board that has no room yet is listed under **New boards** (with its live
+reading). Choose **Place** next to it and click a green (free) room on the plan or in the list, or open an
+empty room and use **Put … here** in its Sensor card. In a room with a board, the Sensor card has **Move to
+another room** and **Take out of room** (the board goes back to New boards). Each room holds one board.
+The choice is saved in the database (`devices` table), so every computer and phone shows the same rooms;
+an open dashboard picks up changes made elsewhere within 30 seconds. A board's readings move with it.
 A room turns **Offline** as soon as the board's status says `offline` (about 8 s after it vanished); if no
 status arrives, it still turns Offline after 30 seconds without a reading. The broker keeps the last status in
 memory, so a dashboard opened later knows right away; after a broker restart that memory is empty, and the
 30-second rule takes over until the boards reconnect.
-Every device in the database gets a room, also boards that are unplugged now (shown as Offline with
-their past readings). The charts and the Today card come from the database (one stored point per 100 seconds by default),
+Every device in the database is shown, also boards that are unplugged now (Offline, with their past
+readings): in its room, or under New boards if it has none. The charts and the Today card come from the database (one stored point per 100 seconds by default),
 and live readings, one every 5 seconds, are added on top as they arrive.
 `index.mockup.html` is the original mockup with simulated data.
 
