@@ -1,7 +1,7 @@
 """Starts the whole project and checks that it can work.
 
-    start.bat            (Windows: uses the project's .venv)
-    python start.py      (any system, inside the venv)
+    start.bat                   (Windows: uses the project's .venv)
+    .venv/bin/python start.py   (Ubuntu / Linux; macOS runs with fewer checks)
 
     --check   only look, never start or change anything
     --stop    stop subscriber.py and api.py (the services are left running)
@@ -10,7 +10,8 @@
 
 Order: Python packages -> broker IP in esp32_mqtt/config.h -> services (Mosquitto, PostgreSQL)
 -> ports -> Mosquitto settings and firewall -> database password and tables -> broker test
--> start subscriber.py and api.py in their own Windows Terminal tabs -> which boards are online.
+-> start subscriber.py and api.py (Windows: Windows Terminal tabs; Linux: tmux windows, or log files)
+-> which boards are online.
 
 Every check is advisory except the ones marked FAIL, which stop the start: starting anyway
 would only produce a confusing error later.
@@ -36,7 +37,12 @@ SELF = Path(__file__).resolve()
 ROOT = SELF.parent
 IS_WIN = os.name == "nt"
 CONFIG_H = ROOT / "esp32_mqtt" / "config.h"
-MOSQ_CONF = Path(os.environ.get("MOSQUITTO_CONF", r"C:\Program Files\Mosquitto\mosquitto.conf"))
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = not IS_WIN and not IS_MAC
+MOSQ_CONF = Path(os.environ.get("MOSQUITTO_CONF", r"C:\Program Files\Mosquitto\mosquitto.conf" if IS_WIN
+                                else "/etc/mosquitto/mosquitto.conf"))
+SCHEMA_FILE = ROOT / "schema.sql"
+TMUX_SESSION = "iot"
 DB_DSN = os.environ.get("IOT_DB_DSN", "host=localhost port=5432 dbname=iot user=postgres")
 MQTT_PORT, WS_PORT = 1883, 9001
 API_PORT = int(os.environ.get("IOT_API_PORT", 8000))
@@ -110,9 +116,26 @@ def port_open(port, host="127.0.0.1"):
 
 
 def listeners():
-    """Every listening TCP port: [{addr, port, pid, name}]. Windows only (None elsewhere)."""
+    """Every listening TCP port: [{addr, port, pid, name}]. Windows and Linux (None elsewhere).
+    name/pid are None when the OS hides the owner (Linux shows other users' processes only to root)."""
     if not IS_WIN:
-        return None
+        if not shutil.which("ss"):
+            return None
+        rc, out = run(["ss", "-H", "-ltnp"])
+        if rc != 0:
+            return None
+        rows = []
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            addr, _, port = parts[3].rpartition(":")
+            addr = addr.strip("[]").split("%")[0]
+            m = re.search(r'\(\("([^"]+)",pid=(\d+)', line)
+            if port.isdigit():
+                rows.append({"addr": "0.0.0.0" if addr in ("*", "") else addr, "port": int(port),
+                             "pid": int(m.group(2)) if m else None, "name": m.group(1) if m else None})
+        return rows
     out = powershell(
         "Get-NetTCPConnection -State Listen | ForEach-Object { [pscustomobject]@{ addr = $_.LocalAddress; "
         "port = $_.LocalPort; pid = $_.OwningProcess; name = (Get-Process -Id $_.OwningProcess "
@@ -155,7 +178,7 @@ def check_packages(assume_yes, check_only):
         say("ok", f"paho-mqtt and psycopg are installed ({sys.executable})")
         return True
     say("fail", f"missing packages: {', '.join(missing)}",
-        "Run this start script inside the project's .venv (start.bat does that).")
+        "Run this start script inside the project's .venv (Windows: start.bat does that; Linux: .venv/bin/python start.py).")
     if not check_only and (ROOT / "requirements.txt").exists() and ask("Install them from requirements.txt now?", True, assume_yes):
         rc = subprocess.call([sys.executable, "-m", "pip", "install", "-r", str(ROOT / "requirements.txt")])
         return rc == 0
@@ -174,6 +197,9 @@ def pc_ipv4s():
         ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
     except OSError:
         pass
+    if IS_LINUX and shutil.which("ip"):
+        rc, out = run(["ip", "-4", "-o", "addr", "show"])
+        ips.update(re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", out))
     if main:
         ips.add(main)
     return main, {i for i in ips if not i.startswith("127.") and not i.startswith("169.254.")}
@@ -217,17 +243,34 @@ def check_config_ip(assume_yes, check_only):
 
 
 def service_states():
-    out = powershell("Get-Service | Where-Object { $_.Name -match '^(mosquitto|postgresql)' } | "
-                     "Select-Object Name, @{n='state';e={$_.Status.ToString()}} | ConvertTo-Json -Compress")
-    return {r["Name"]: r["state"] for r in as_list(out) or []}
+    """{service name: state}; 'Running' when it runs. Windows: Get-Service. Linux: systemd."""
+    if IS_WIN:
+        out = powershell("Get-Service | Where-Object { $_.Name -match '^(mosquitto|postgresql)' } | "
+                         "Select-Object Name, @{n='state';e={$_.Status.ToString()}} | ConvertTo-Json -Compress")
+        return {r["Name"]: r["state"] for r in as_list(out) or []}
+    states = {}
+    for unit in ("mosquitto", "postgresql"):
+        rc, load = run(["systemctl", "show", "-p", "LoadState", "--value", unit])
+        if load.strip() in ("", "not-found"):
+            continue
+        rc, active = run(["systemctl", "is-active", unit])
+        states[unit] = "Running" if active.strip() == "active" else (active.strip() or "unknown")
+    return states
 
 
 def start_service(name):
-    rc, _ = run(["net", "start", name], 60)
-    if rc != 0:
-        say("info", f"starting {name} needs administrator rights: confirm the Windows prompt ...")
-        run(["powershell", "-NoProfile", "-Command",
-             f"Start-Process -FilePath net -ArgumentList 'start','{name}' -Verb RunAs -Wait -WindowStyle Hidden"], 90)
+    if IS_WIN:
+        rc, _ = run(["net", "start", name], 60)
+        if rc != 0:
+            say("info", f"starting {name} needs administrator rights: confirm the Windows prompt ...")
+            run(["powershell", "-NoProfile", "-Command",
+                 f"Start-Process -FilePath net -ArgumentList 'start','{name}' -Verb RunAs -Wait -WindowStyle Hidden"], 90)
+    else:
+        cmd = ["systemctl", "start", name]
+        if hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
+            say("info", f"starting {name} needs sudo: type your password if it asks ...")
+            cmd = ["sudo"] + cmd
+        subprocess.call(cmd)   # not captured: sudo must be able to ask for the password
     for _ in range(20):
         if service_states().get(name, "").lower() == "running":
             return True
@@ -237,12 +280,14 @@ def start_service(name):
 
 def check_services(check_only):
     heading("Services")
-    if not IS_WIN:
-        say("info", "service check skipped (not Windows). macOS: brew services start mosquitto postgresql")
+    if IS_MAC or (IS_LINUX and not shutil.which("systemctl")):
+        say("info", "service check skipped (no systemd here)",
+            "macOS: brew services start mosquitto postgresql" if IS_MAC else "Start Mosquitto and PostgreSQL yourself.")
         return
     states = service_states()
     if not states:
-        say("warn", "could not read the Windows services")
+        say("warn", "could not read the services" if IS_WIN else "found no mosquitto or postgresql service: is it installed?",
+            "" if IS_WIN else "Ubuntu: sudo apt install mosquitto mosquitto-clients postgresql")
         return
     for label, pattern in SERVICES:
         names = sorted((n for n in states if re.search(pattern, n, re.I)), reverse=True)
@@ -259,7 +304,9 @@ def check_services(check_only):
         elif start_service(name):
             say("ok", f"{label} ({name}) started")
         else:
-            say("fail", f"{label} ({name}) did not start", f"Try it by hand in an administrator cmd: net start {name}")
+            say("fail", f"{label} ({name}) did not start",
+                f"Try it by hand in an administrator cmd: net start {name}" if IS_WIN
+                else f"Try: sudo systemctl start {name}   and read why: journalctl -u {name} -n 30")
 
 
 def check_ports():
@@ -268,7 +315,7 @@ def check_ports():
     if rows is None:
         for port, what in ((MQTT_PORT, "MQTT"), (WS_PORT, "MQTT over WebSocket")):
             say("ok" if port_open(port) else "warn", f"port {port} ({what}) " + ("answers" if port_open(port) else "does not answer"))
-        say("info", "who owns the ports could not be checked" + ("" if IS_WIN else " (only on Windows)"))
+        say("info", "who owns the ports could not be checked here")
         return
     for _ in range(5):   # a service that has just started needs a moment before its port opens
         if any(int(r["port"]) == MQTT_PORT for r in rows):
@@ -286,12 +333,15 @@ def check_ports():
             say("fail", f"nothing listens on port {port} ({what})", "Is Mosquitto running, and does mosquitto.conf have the listeners from the README?")
             continue
         names = {(o.get("name") or "?") for o in owners}
-        if not all(n.lower().startswith("mosquitto") for n in names):
-            say("fail", f"port {port} ({what}) is held by {', '.join(sorted(names))}, not Mosquitto",
+        known = names - {"?"}   # "?" = the system hides the owner (Linux: only root sees other users' processes)
+        if known and not all(n.lower().startswith("mosquitto") for n in known):
+            say("fail", f"port {port} ({what}) is held by {', '.join(sorted(known))}, not Mosquitto",
                 "Stop that program, or the boards and the dashboard will talk to the wrong thing.")
         elif all(o["addr"] in ("127.0.0.1", "::1") for o in owners):
             say("fail", f"Mosquitto on port {port} only listens on this computer (127.0.0.1)",
-                "The ESP32 could never connect (state -2). In mosquitto.conf use 'listener 1883' without an address.")
+                "The ESP32 could never connect (state -2). In the Mosquitto config use 'listener 1883' without an address.")
+        elif not known:
+            say("ok", f"port {port} ({what}) is open on all addresses (the owner is hidden; the broker test below checks it)")
         else:
             say("ok", f"port {port} ({what}) is held by Mosquitto on all addresses")
     extra = [p for p in mosq_ports if p not in (MQTT_PORT, WS_PORT)]
@@ -303,28 +353,69 @@ def check_ports():
 
 
 def check_mosquitto_conf():
-    if not IS_WIN:
+    if IS_MAC:
         return
     heading("Mosquitto settings")
-    try:
-        text = MOSQ_CONF.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        say("warn", f"cannot read {MOSQ_CONF}", "Check by hand that it has the lines from README step 1.")
+    files = [MOSQ_CONF]
+    if IS_LINUX:   # Ubuntu's mosquitto.conf includes conf.d/*.conf, where our settings belong
+        files += sorted((MOSQ_CONF.parent / "conf.d").glob("*.conf"))
+    text, readable = "", False
+    for f in files:
+        try:
+            text += f.read_text(encoding="utf-8", errors="replace") + "\n"
+            readable = True
+        except OSError:
+            pass
+    if not readable:
+        say("warn", f"cannot read {MOSQ_CONF}", "Check by hand that the Mosquitto settings have the lines from README step 1.")
         return
     lines = [re.sub(r"\s+", " ", l.split("#")[0]).strip().lower() for l in text.splitlines()]
     needed = {"listener 1883": "ESP32 and subscriber.py", "listener 9001": "the dashboard", "protocol websockets": "the dashboard",
               "allow_anonymous true": "no password"}
     missing = [f"{k}  ({v})" for k, v in needed.items() if k not in lines]
     if missing:
-        say("warn", "mosquitto.conf lacks: " + "; ".join(missing), "See README step 1.")
+        say("warn", "the Mosquitto settings lack: " + "; ".join(missing), "See README step 1.")
     else:
-        say("ok", "mosquitto.conf has the listeners for 1883 and 9001 (WebSocket) and anonymous access")
+        say("ok", "Mosquitto has the listeners for 1883 and 9001 (WebSocket) and anonymous access")
+
+
+def check_firewall_ufw():
+    """Ubuntu's ufw. Reading its rules needs root, so without it only 'is it switched on' can be told."""
+    if not shutil.which("ufw"):
+        say("info", "no ufw firewall installed: nothing here blocks port 1883",
+            "If another firewall is used (nftables, a cloud provider's), allow TCP 1883, 9001 and 8000 there.")
+        return
+    enabled = None
+    try:
+        for line in Path("/etc/ufw/ufw.conf").read_text().splitlines():
+            if line.strip().upper().startswith("ENABLED="):
+                enabled = line.split("=", 1)[1].strip().lower() == "yes"
+    except OSError:
+        pass
+    if enabled is False:
+        say("ok", "ufw is installed but switched off: nothing blocks port 1883")
+        return
+    rc, out = run(["ufw", "status"])
+    if rc != 0 and hasattr(os, "geteuid") and os.geteuid() != 0:
+        rc, out = run(["sudo", "-n", "ufw", "status"])   # -n: never ask; works only if sudo needs no password
+    if rc != 0:
+        say("warn", "ufw is on, but its rules cannot be read without sudo",
+            "Check with: sudo ufw status      Needed: sudo ufw allow 1883/tcp   (README step 2)")
+        return
+    if "inactive" in out.lower():
+        say("ok", "ufw is inactive: nothing blocks port 1883")
+    elif re.search(r"\b1883(/tcp)?\s+ALLOW", out, re.I) or re.search(r"\b1883:\d+/tcp\s+ALLOW", out, re.I):
+        say("ok", "ufw allows port 1883")
+    else:
+        say("fail", "ufw is on and has no rule for TCP port 1883", "Boards will fail with state -2. Run: sudo ufw allow 1883/tcp   (README step 2)")
 
 
 def check_firewall():
-    if not IS_WIN:
+    if IS_MAC:
         return
     heading("Firewall (can the ESP32 reach this computer?)")
+    if IS_LINUX:
+        return check_firewall_ufw()
     out = powershell(
         "$rules = Get-NetFirewallPortFilter -Protocol TCP | Where-Object { $_.LocalPort -contains '1883' } | "
         "Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' } | "
@@ -354,12 +445,21 @@ def check_firewall():
             "Set the Wi-Fi network profile to Private (Settings > Network > Wi-Fi > your network), as in README step 2.")
 
 
-def connect_db(assume_yes):
-    """Returns the password that works (or None). Takes PGPASSWORD if set, otherwise asks."""
+PG_PASSWORD_HINT = ("On Ubuntu a fresh PostgreSQL has no password for the postgres user. Set one:\n"
+                    "  sudo -u postgres psql -c \"ALTER USER postgres PASSWORD 'choose-a-password';\"")
+
+
+def connect_db(assume_yes, check_only):
+    """Returns the password that works (or None). Takes PGPASSWORD if set, otherwise asks.
+    A missing database or table is created (after asking) from schema.sql."""
     heading("Database")
     import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    dbname = conninfo_to_dict(DB_DSN).get("dbname") or "iot"
     password = os.environ.get("PGPASSWORD")
-    for attempt in range(3):
+    wrong, repairs = 0, 0
+    while wrong < 3 and repairs < 3:
         if password is None:
             password = getpass.getpass("       PostgreSQL password (not shown, not saved): ")
         try:
@@ -368,17 +468,43 @@ def connect_db(assume_yes):
             say("ok", f"database connected, readings table has {n} rows" + (f", newest {last:%Y-%m-%d %H:%M}" if last else ""))
             return password
         except psycopg.errors.UndefinedTable:
-            say("fail", "the database exists but has no readings table", 'Create it: psql -U postgres -d iot -f schema.sql  (README step 4)')
-            return None
+            if check_only or not SCHEMA_FILE.exists() or not ask("The database has no readings table. Create the tables from schema.sql now?", True, assume_yes):
+                say("fail", "the database exists but has no readings table", "Create it: psql -U postgres -d iot -f schema.sql  (README step 4)")
+                return None
+            try:
+                with psycopg.connect(DB_DSN, password=password, connect_timeout=5) as db:
+                    db.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+                say("ok", "tables created from schema.sql")
+            except psycopg.Error as e:
+                say("fail", "could not create the tables", str(e).strip())
+                return None
+            repairs += 1
         except psycopg.OperationalError as e:
             msg = str(e).strip()
             if "password authentication failed" in msg or "no password supplied" in msg:
-                say("warn", "wrong PostgreSQL password" + (f" (attempt {attempt + 1} of 3)" if attempt < 2 else ""))
+                wrong += 1
+                say("warn", "wrong PostgreSQL password" + (f" (attempt {wrong} of 3)" if wrong < 3 else ""),
+                    PG_PASSWORD_HINT if (IS_LINUX and wrong == 1) else "")
                 password = None
+                continue
+            if f'database "{dbname}" does not exist' in msg:
+                if check_only or not ask(f'The database "{dbname}" does not exist yet. Create it now?', True, assume_yes):
+                    say("fail", f'the database "{dbname}" does not exist', "Create it (README step 4), or let start.py do it: run it without --check.")
+                    return None
+                try:
+                    with psycopg.connect(make_conninfo(DB_DSN, dbname="postgres"), password=password,
+                                         autocommit=True, connect_timeout=5) as admin:
+                        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
+                    say("ok", f'database "{dbname}" created')
+                except psycopg.Error as e:
+                    say("fail", f'could not create the database "{dbname}"', "The user in IOT_DB_DSN needs the right to create databases.\n" + str(e).strip())
+                    return None
+                repairs += 1
                 continue
             say("fail", "cannot connect to PostgreSQL", msg)
             return None
-    say("fail", "three wrong passwords: giving up")
+    say("fail", "three wrong passwords: giving up" if wrong >= 3 else "could not repair the database",
+        PG_PASSWORD_HINT if IS_LINUX and wrong >= 3 else "")
     return None
 
 
@@ -434,7 +560,7 @@ def launch(items, password, check_only):
         todo.append((name, script, title))
     if check_only:
         for name, script, title in todo:
-            say("info", f"would start {script} in its own tab")
+            say("info", f"would start {script} " + ("in its own tab" if IS_WIN else "in a tmux window, or in the background (logs/)"))
         return
     if not todo:
         return
@@ -444,6 +570,7 @@ def launch(items, password, check_only):
         with os.fdopen(fd, "w") as f:
             f.write(password or "")
         handoffs.append(path)   # the child reads it once and deletes it: the password never sits in a command line
+    tmux = IS_LINUX and sys.stdin.isatty() and shutil.which("tmux")
     tab = lambda n, t, p: ["new-tab", "--title", t, "-d", str(ROOT), sys.executable, str(SELF), "--child", n, "--handoff", p]
     if IS_WIN and shutil.which("wt"):
         cmd = ["wt", "-w", "0"]
@@ -453,6 +580,15 @@ def launch(items, password, check_only):
             cmd += tab(n, t, p)
         subprocess.Popen(cmd)
         say("ok", "opened Windows Terminal tabs: " + ", ".join(s for _, s, _ in todo))
+    elif tmux:
+        import shlex
+        for (n, s, t), p in zip(todo, handoffs):
+            child = shlex.join([sys.executable, str(SELF), "--child", n, "--handoff", p])
+            has = subprocess.call(["tmux", "has-session", "-t", TMUX_SESSION], stderr=subprocess.DEVNULL) == 0
+            cmd = ["tmux", "new-window", "-t", TMUX_SESSION + ":", "-n", n] if has else ["tmux", "new-session", "-d", "-s", TMUX_SESSION, "-n", n]
+            subprocess.call(cmd + ["-c", str(ROOT), child])
+        say("ok", "started in tmux session '" + TMUX_SESSION + "': " + ", ".join(s for _, s, _ in todo),
+            f"See them:  tmux attach -t {TMUX_SESSION}      (switch windows: Ctrl+B then n;  leave them running: Ctrl+B then d)")
     else:
         for (n, s, t), p in zip(todo, handoffs):
             child = [sys.executable, str(SELF), "--child", n, "--handoff", p]
@@ -462,8 +598,12 @@ def launch(items, password, check_only):
                 (ROOT / "logs").mkdir(exist_ok=True)
                 subprocess.Popen(child, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True,
                                  stdout=open(ROOT / "logs" / f"{n}.log", "w"), stderr=subprocess.STDOUT)
-        say("ok", "started in their own windows: " + ", ".join(s for _, s, _ in todo)
-            + ("" if IS_WIN else "  (logs/ folder)") + ("" if not IS_WIN else "  (Windows Terminal not found)"))
+        if IS_WIN:
+            say("ok", "started in their own windows: " + ", ".join(s for _, s, _ in todo) + "  (Windows Terminal not found)")
+        else:
+            say("ok", "started in the background: " + ", ".join(s for _, s, _ in todo),
+                "Their output is in the logs/ folder (subscriber.log, api.log): tail -f logs/subscriber.log\n"
+                "Install tmux (sudo apt install tmux) to get them as windows you can open instead.")
 
 
 def run_child(name, handoff):
@@ -483,7 +623,7 @@ def run_child(name, handoff):
     except KeyboardInterrupt:
         rc = 0
     print(f"\n{script.name} stopped (exit code {rc}).")
-    if sys.stdin.isatty():
+    if sys.stdin.isatty() and (IS_WIN or rc not in (0, -2, -15)):   # Linux: a normal stop closes the window; a crash keeps it
         try:
             input("Press Enter to close this tab ... ")
         except EOFError:
@@ -542,7 +682,8 @@ def stop():
             killed += 1
     if not killed:
         say("info", "subscriber.py and api.py were not running")
-    print("       (Mosquitto and PostgreSQL keep running: stop them with 'net stop <name>' if you want.)")
+    print("       (Mosquitto and PostgreSQL keep running: stop them with "
+          + ("'net stop <name>'" if IS_WIN else "'sudo systemctl stop mosquitto postgresql'") + " if you want.)")
 
 
 # ---------------------------------------------------------------- main
@@ -574,7 +715,7 @@ def main():
     check_ports()
     check_mosquitto_conf()
     check_firewall()
-    password = connect_db(args.yes)
+    password = connect_db(args.yes, args.check)
     if password is None and not problems["fail"]:
         problems["fail"] += 1
     check_broker()

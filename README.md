@@ -1,31 +1,48 @@
 # ESP32 Temperature & Humidity – MQTT + Database + Dashboard
 
 ```
-                                  ┌─ (WebSockets, port 9001) ──► dashboard/index.html  (live values)
+                                  ┌─ (WebSockets, port 9001) ──► dashboard  (live values)
 ESP32 + DHT11 ──MQTT (port 1883)──► Mosquitto ─┤
-                                  └─ subscriber.py ──► PostgreSQL (iot.readings)  (history)
+                                  └─ subscriber.py ──► PostgreSQL (iot)  ──► api.py ──► dashboard  (history)
 ```
 
-Topic format: `sensors/<device_id>/data`, payload
-`{"temperature": 23.4, "humidity": 45.0, "heat_index": 23.1}`.
-Each board sends a reading every 5 seconds (that is what the live dashboard shows), but only **one reading per
-device every 100 seconds** is stored in the database (adjustable, see step 5). After each stored reading `subscriber.py` publishes
-`sensors/<device_id>/saved`, and the board blinks its LED once.
-Each board also publishes `online` (retained) to `sensors/<device_id>/status` when it connects, and registers
-an `offline` message as its *Last Will*: if the board disappears without saying goodbye (power cut, Wi-Fi gone),
-the broker itself publishes `offline` about 8 seconds later.
-Readings older than **7 days** are deleted once a day, so the database stays small.
+Each ESP32 reads its DHT11 every 5 seconds and publishes the reading over MQTT. Mosquitto (the broker) passes
+it to the dashboard for the live view, and `subscriber.py` stores one reading per board every 100 seconds in
+PostgreSQL for the history, which `api.py` serves to the dashboard.
 
-## Setting up on a new computer
+**The short version.** Do the one-time setup (steps 1–5) once on each computer. After that, every day:
 
-Install: **Mosquitto**, **PostgreSQL**, **Python 3** and the **Arduino IDE** (with the ESP32 board package).
-Then follow these steps in order. Commands are for Windows (cmd); macOS notes are at the end.
+| Windows | Ubuntu / Linux |
+|---|---|
+| `start.bat` | `.venv/bin/python start.py` |
+
+Both run the same script, `start.py`. It checks that everything is in order, starts what is not running, and
+starts the subscriber and the API (Windows: as tabs of one window, Ubuntu: as tmux windows). Step 6 explains
+what it does and how to read what it tells you.
+
+Every step below has a **Windows** part and an **Ubuntu** part: do the one for your computer.
+Windows commands are for cmd, Ubuntu commands for a terminal. (macOS notes are at the end.)
+
+## What you need
+
+- **Mosquitto** (the MQTT broker), **PostgreSQL**, **Python 3**, and the **Arduino IDE** with the ESP32 board
+  package (the Arduino IDE only on the computer you upload from)
+- ESP32 boards with a DHT11, and a **2.4 GHz** Wi-Fi network that the boards and the computer running the
+  broker share
+- **Windows:** Windows Terminal is recommended, so `start.bat` can open its tabs in one window
+- **Ubuntu:** install everything in one go (`tmux` lets `start.py` show the subscriber and API as windows):
+  ```
+  sudo apt update
+  sudo apt install -y mosquitto mosquitto-clients postgresql python3-venv python3-pip tmux git
+  ```
+  Mosquitto and PostgreSQL start by themselves at boot after this.
+
+## One-time setup
 
 ### 1. Mosquitto configuration
 
-By default Mosquitto only accepts connections from the same computer, and has no WebSocket port.
-Open `C:\Program Files\Mosquitto\mosquitto.conf` in Notepad **as administrator -- importnant** and add these
-lines at the end:
+By default Mosquitto only accepts connections from the same computer, and has no WebSocket port. Add these
+lines:
 
 ```
 listener 1883
@@ -35,19 +52,31 @@ listener 9001
 protocol websockets
 ```
 
-- `listener 1883` — plain MQTT, used by the ESP32 and `subscriber.py`.
+- `listener 1883` — plain MQTT, used by the ESP32 and `subscriber.py`. Do not add an address to this line: with
+  one (for example `listener 1883 127.0.0.1`) the ESP32 can never connect.
 - `allow_anonymous true` — no username/password (fine on a home network; do not use on a public one).
 - `listener 9001` + `protocol websockets` — the dashboard runs in a browser, and browsers can only
   speak MQTT over WebSockets. `protocol` must be on its own line, directly under its `listener`.
 
-### 2. Firewall rule (allow the ESP32 to reach the broker)
+**Windows:** open `C:\Program Files\Mosquitto\mosquitto.conf` in Notepad **as administrator** (otherwise it
+cannot be saved) and add the lines at the end. Restart the service afterwards (`net stop mosquitto`, then
+`net start mosquitto` in an administrator cmd).
 
-**Why:** the ESP32 is a different device that connects *into* this computer. Windows blocks incoming
-connections to ports it has not been told to allow, so without this rule the ESP32 prints
-`failed (state -2)` and never connects. Port 1883 is needed for the ESP32. Ports 9001 (live data) and
-8000 (the dashboard and its history, from `api.py`) are only needed if the dashboard is opened from
-*another* device; the same computer reaches them through `localhost`, which the firewall does not block. The rule is limited to **Private** networks so the ports stay
-closed on public Wi-Fi.
+**Ubuntu:** do not edit the main file; put the lines in their own file, which Mosquitto reads automatically:
+
+```
+sudo nano /etc/mosquitto/conf.d/iot.conf        # paste the lines above, save with Ctrl+O, leave with Ctrl+X
+sudo systemctl restart mosquitto
+```
+
+### 2. Firewall (allow the ESP32 to reach the broker)
+
+**Why:** the ESP32 is a different device that connects *into* this computer. A firewall blocks incoming
+connections to ports it has not been told to allow, so without a rule the ESP32 prints `failed (state -2)` and
+never connects. Port 1883 is needed for the ESP32. Ports 9001 (live data) and 8000 (the dashboard and its
+history, from `api.py`) are only needed if the dashboard is opened from *another* device.
+
+**Windows:** the rule is limited to **Private** networks so the ports stay closed on public Wi-Fi.
 
 1. Make sure the Wi-Fi network is set to **Private**: *Settings → Network & internet → Wi-Fi →
    your network → Network profile type → Private*.
@@ -60,37 +89,82 @@ closed on public Wi-Fi.
      → Port → TCP → Specific local ports: `1883, 9001, 8000` → Allow the connection →* tick **only Private**
      *→ name it "Mosquitto"*.
 
-### 3. Start the broker
-
-In an administrator cmd window, either:
-
-- run it as a service (no window needed, starts with Windows): `net start mosquitto`
-- or run it in a window to watch every connection:
-  `net stop mosquitto`, then `cd "C:\Program Files\Mosquitto"` and `mosquitto -c mosquitto.conf -v`
-  (if it says "address already in use", the service is still running)
-
-Starting correctly prints `Opening ipv4 listen socket on port 1883` and `... port 9001`.
-Watch the messages: `mosquitto_sub -h localhost -t "sensors/#" -v`
-
-### 4. Create the database
-
-Start PostgreSQL (administrator cmd): `net start postgresql-x64-18` (use your version number).
-Then create the database and the table, once per computer (each asks for the `postgres` password):
+**Ubuntu:** a fresh Ubuntu has its firewall (`ufw`) switched off, and then there is nothing to do. Check:
 
 ```
-cd "C:\Program Files\PostgreSQL\18\bin"
-psql -U postgres -c "CREATE DATABASE iot;"
-psql -U postgres -d iot -f "<this project folder>\schema.sql"
+sudo ufw status
 ```
 
-Check the stored readings:
-`psql -U postgres -d iot -c "SELECT * FROM readings ORDER BY recorded_at DESC LIMIT 10;"`
+If it says `Status: active`, open the three ports:
 
-The data lives in PostgreSQL's own data folder, not in this project folder, so a new computer
-starts with an empty database.
+```
+sudo ufw allow 1883/tcp
+sudo ufw allow 9001/tcp
+sudo ufw allow 8000/tcp
+```
+
+(To be stricter, allow only your own network, e.g. `sudo ufw allow from 192.168.0.0/16 to any port 1883 proto tcp`,
+and the same for the other ports.) On a server at a hosting provider, their web console has a second firewall:
+open the same ports there.
+
+### 3. Python environment
+
+Inside this project folder, once.
+
+**Windows:**
+
+```
+py -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+```
+
+**Ubuntu:**
+
+```
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+`requirements.txt` lists `paho-mqtt` and `psycopg[binary]`. The start script uses this `.venv` by itself
+(`start.bat` on Windows; on Ubuntu you run `.venv/bin/python start.py`), so there is nothing to activate.
+Do not copy or commit `.venv`: it contains paths to the computer that created it, so create a new one on each
+computer. (If `python3 -m venv` complains on Ubuntu: `sudo apt install python3-venv`.)
+
+### 4. The database
+
+The data lives in PostgreSQL's own data folder, not in this project folder, so a new computer starts with no
+database and needs three things once: a password for the `postgres` user (the default database user of this
+project), the database `iot`, and its tables (`schema.sql`).
+
+**Windows:** the installer asked for the `postgres` password. Start PostgreSQL if it is not running
+(administrator cmd: `net start postgresql-x64-18`, with your version number).
+
+**Ubuntu:** the fresh `postgres` user has no password, and over the network (which is how our programs connect)
+a password is required. Set one:
+
+```
+sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'choose-a-password';"
+```
+
+Remember it: the start script asks for it each time. (`psql -U postgres` on its own fails with *"Peer
+authentication failed"*: that is the other kind of login, which wants a *Linux* user called postgres. Use
+`sudo -u postgres psql` for a shell as the database owner, or `psql -h localhost -U postgres -d iot` to log in
+with the password.)
+
+**Then, on both:** nothing else is needed by hand. If the database or the tables are missing, **the start
+script asks whether to create them and does it** (it needs the password above, and uses `schema.sql`). To do it
+yourself instead:
+
+| Windows (from `C:\Program Files\PostgreSQL\18\bin`) | Ubuntu |
+|---|---|
+| `psql -U postgres -c "CREATE DATABASE iot;"` | `sudo -u postgres createdb iot` |
+| `psql -U postgres -d iot -f "<project folder>\schema.sql"` | `sudo -u postgres psql -d iot < schema.sql` |
+
+`schema.sql` is safe to run again: it never creates anything twice. (`api.py` also runs it when it starts, so
+tables added later appear without any extra step.)
 
 <details>
-<summary>If <code>psql</code> says "Connection refused" and the service does not exist</summary>
+<summary>Windows: if <code>psql</code> says "Connection refused" and the service does not exist</summary>
 
 The installer sometimes fails to create the database folder (seen on Turkish-language Windows).
 Create it by hand in an administrator cmd, from `C:\Program Files\PostgreSQL\18\bin`:
@@ -104,53 +178,14 @@ net start postgresql-x64-18
 ```
 </details>
 
-### 5. Python libraries and the subscriber
+### 5. The ESP32
 
-The subscriber copies one MQTT reading per device every 100 seconds into the database. In cmd, inside this project folder:
-
-```
-py -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-set PGPASSWORD=<postgres password>
-python subscriber.py
-```
-
-`requirements.txt` lists `paho-mqtt` and `psycopg[binary]`. Expect `Connected to PostgreSQL`,
-`Connected to MQTT broker`, and then a `-> saved` line for each device: the first reading after the
-subscriber starts is saved at once, then one every 100 seconds (about 860 rows a day per device).
-**Changing the interval:** `python subscriber.py --every 30` (seconds; `0` stores every reading), or set
-`IOT_SAVE_EVERY_S=30` before starting it (the option wins over the variable), or change `DEFAULT_SAVE_EVERY_S`
-at the top of `subscriber.py`. With `start.bat`: `start.bat --every 30`.
-When it starts, and then once a day, it also deletes readings older than 7 days and prints
-`clean-up: deleted N reading(s) older than 7 days`. To keep them longer, e.g. 30 days: `set IOT_KEEP_DAYS=30`.
-The password is never stored in a file. Do not copy or commit `.venv`: it contains paths to the
-computer that created it, so create a new one on each computer.
-
-By default the subscriber connects to `host=localhost port=5432 dbname=iot user=postgres`.
-Override it with the `IOT_DB_DSN` environment variable (for example when PostgreSQL uses port 5433).
-
-**The history API.** A browser cannot talk to PostgreSQL, so `api.py` sits in between: it reads the
-`readings` table and answers the dashboard over HTTP. It also serves the dashboard itself. Start it in a
-**second** cmd window (same folder, same steps: activate `.venv`, `set PGPASSWORD=...`):
-
-```
-python api.py
-```
-
-It only reads the readings, so they keep being saved by `subscriber.py` even if `api.py` is stopped. The one
-thing it writes is the `devices` table (which board is in which room, chosen on the dashboard). When it starts it
-runs `schema.sql` by itself, so a database created before this table existed gets it without any extra step;
-the first time, `esp32-room1` is put in the Living room (`G01`). Try it:
-`http://localhost:8000/api/devices` (each board with its last reading and its room) and
-`http://localhost:8000/api/history?device=<id>&range=24h`
-(`range` is `1h`, `24h` or `7d`: averages per 1 minute, 5 minutes or 1 hour, with min and max).
-
-### 6. The ESP32
-
+(This is done on the computer with the Arduino IDE, which does not have to be the one running the broker.)
 Sketch: `esp32_mqtt/esp32_mqtt.ino`. In the Arduino IDE install the libraries **PubSubClient**
 (Nick O'Leary), **DHT sensor library** (Adafruit) and **Adafruit Unified Sensor**.
-Board: *ESP32 Dev Module*.
+Pick the board you actually have (e.g. *ESP32 Dev Module*, or *ESP32S3 Dev Module* for an ESP32-S3),
+otherwise the status LED stays dark. On Ubuntu, if the port is greyed out or "permission denied":
+`sudo usermod -aG dialout $USER`, then log out and in again.
 
 **Create `config.h` first.** The Wi-Fi name, Wi-Fi password and broker IP are not in the sketch: they are
 read from `esp32_mqtt/config.h`, which is not in the repository (it is listed in `.gitignore`). Without it
@@ -158,32 +193,37 @@ the sketch stops with `Missing config.h`. Copy the template in the same folder:
 
 ```
 cd esp32_mqtt
-copy config.example.h config.h
+copy config.example.h config.h          (Windows)
+cp config.example.h config.h            (Ubuntu / macOS)
 ```
 
-(macOS: `cp config.example.h config.h`). Open `config.h` and fill in:
+Open `config.h` and fill in:
 
 ```cpp
 const char* WIFI_SSID     = "YOUR_WIFI_NAME";        // 2.4 GHz network only
 const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* MQTT_HOST     = "192.168.x.x";           // IPv4 of the computer running Mosquitto (run ipconfig)
+const char* MQTT_HOST     = "192.168.x.x";           // IPv4 of the computer running Mosquitto
 ```
 
-- `WIFI_SSID` / `WIFI_PASSWORD` — a **2.4 GHz** network
-- `MQTT_HOST` — the IPv4 address of the computer running Mosquitto (`ipconfig`), on that same network
+`MQTT_HOST` is the IPv4 address of the broker computer on the Wi-Fi network (Windows: `ipconfig`, Ubuntu:
+`hostname -I`). A router can hand out a new address after a restart; the start script compares it with the real
+one every time and offers to fix it. Reopen the sketch in the Arduino IDE: `config.h` should appear as a second
+tab next to `esp32_mqtt.ino`. At the top of the sketch itself set `DHTPIN` (4) and `DHTTYPE` (DHT11).
 
-Reopen the sketch in the Arduino IDE: `config.h` should appear as a second tab next to `esp32_mqtt.ino`.
-At the top of the sketch itself set `DHTPIN` (4) and `DHTTYPE` (DHT11). In the Arduino IDE pick the board you
-actually have (e.g. *ESP32S3 Dev Module* for an ESP32-S3), otherwise the status LED below stays dark.
+Then **Upload** (hold the **IO0** button while it says "Connecting…"). The values are stored inside the
+board's program, so after changing `config.h` the sketch must be uploaded again. The EN button only restarts
+the board. Never commit `config.h` or share it: it contains the real Wi-Fi password.
+
+Wiring (DHT11 module): `S` → GPIO 4, middle pin → 3V3, other end → GND. Never use GPIO 0 for the data pin.
 
 **Device ID:** every board makes its own id from its hardware address, e.g. `esp32-a1b2c3`, so the same
 sketch can be uploaded to every ESP32. The serial monitor prints it at start-up (`Device ID: ...`). To choose
-it yourself, add `#define DEVICE_ID "esp32-room1"` to `config.h` (every board needs a different one).
-The board that already saved readings as `A7-27` keeps that name with `#define DEVICE_ID "A7-27"`, so its
-history stays together.
+it yourself, add `#define DEVICE_ID "esp32-room1"` to `config.h` (every board needs a different one: two boards
+with the same id knock each other off the broker). The board that already saved readings as `A7-27` keeps that
+name with `#define DEVICE_ID "A7-27"`, so its history stays together.
 
 **Status LED:** the board's own LED. (The red light that is always on is the power LED; the sketch cannot
-change it.) Connection and database saves look the same on every board:
+change it.)
 
 | LED (plain blue LED / color dot) | Meaning |
 |---|---|
@@ -193,80 +233,157 @@ change it.) Connection and database saves look the same on every board:
 | one short blink / one white blink | `subscriber.py` saved a reading in the database (every 100 seconds) |
 
 After the 3 seconds the two kinds of board differ. The classic ESP32 DevKit only has a blue LED, so it goes
-**off**. Boards with a color dot (ESP32-S3 / C3 / C6 DevKits) show how the room is, with the same ranges as the
-dashboard: green = comfortable, yellow = a little outside, red = far outside or the sensor failed. If the dot on
-an ESP32-S3 DevKitC-1 v1.1 stays dark, add `#define STATUS_RGB_PIN 38` to `config.h`. The save blink only
-appears while `subscriber.py` is running.
+**off**. Boards with a color dot (ESP32-S3 / C3 / C6 DevKits) show how the room is: green = comfortable,
+yellow = a little outside, red = far outside or the sensor failed. The save blink only appears while
+`subscriber.py` is running. Two options for `config.h` if the LED misbehaves:
 
-Then **Upload** (hold the **IO0** button while it says "Connecting…"). The values are stored inside the
-board's program, so after changing them the sketch must be uploaded again. The EN button only restarts the
-board. Never commit `config.h` or share it: it contains the real Wi-Fi password.
+- the dot on an ESP32-S3 DevKitC-1 v1.1 stays dark: add `#define STATUS_RGB_PIN 38`
+- the blue LED is lit all the time and goes dark for a moment where it should blink (it is wired the other way
+  round): add `#define STATUS_LED_INVERTED`
 
-Wiring (DHT11 module): `S` → GPIO 4, middle pin → 3V3, other end → GND. Never use GPIO 0 for the data pin.
+## 6. Starting everything (every day)
 
-### 7. The dashboard
+| Windows | Ubuntu / Linux |
+|---|---|
+| double-click **`start.bat`**, or type `start.bat` in cmd inside the project folder | `.venv/bin/python start.py` inside the project folder |
 
-With `api.py` running, open **http://localhost:8000** on the computer running Mosquitto, or
-**http://&lt;computer-ip&gt;:8000** from a phone or laptop on the same network. The bar at the top should say
-**connected** and "History: from the database". (Opening `dashboard/index.html` as a file also works on
-that computer; then the history comes from `http://localhost:8000`.)
-At the top is a rotatable 3D floor plan (3 floors, 16 rooms, each with a unique id such as `G01`).
-The dashboard subscribes to `sensors/+/data` and shows each reading in the room the board was put in.
-**Putting a board in a room:** a board that has no room yet is listed under **New boards** (with its live
-reading). Choose **Place** next to it and click a green (free) room on the plan or in the list, or open an
-empty room and use **Put … here** in its Sensor card. In a room with a board, the Sensor card has **Move to
-another room** and **Take out of room** (the board goes back to New boards). Each room holds one board.
-The choice is saved in the database (`devices` table), so every computer and phone shows the same rooms;
-an open dashboard picks up changes made elsewhere within 30 seconds. A board's readings move with it.
-A room turns **Offline** as soon as the board's status says `offline` (about 8 s after it vanished); if no
-status arrives, it still turns Offline after 30 seconds without a reading. The broker keeps the last status in
-memory, so a dashboard opened later knows right away; after a broker restart that memory is empty, and the
-30-second rule takes over until the boards reconnect.
-Every device in the database is shown, also boards that are unplugged now (Offline, with their past
-readings): in its room, or under New boards if it has none. The charts and the Today card come from the database (one stored point per 100 seconds by default),
-and live readings, one every 5 seconds, are added on top as they arrive.
-`index.mockup.html` is the original mockup with simulated data.
+It does these checks, in this order, and tells you in plain words what is wrong when something is:
 
-### 8. Starting everything (every day)
+1. the Python packages are installed (in `.venv`)
+2. `MQTT_HOST` in `esp32_mqtt/config.h` is really this computer's address (it offers to fix it)
+3. the Mosquitto and PostgreSQL services run, and starts them if not (Windows asks for administrator
+   permission for just that step, Ubuntu asks for your `sudo` password)
+4. nothing else holds ports 1883 / 9001, Mosquitto does not listen on this computer only, there is no second
+   Mosquitto, the Mosquitto settings have the listeners, and the firewall lets port 1883 in (Windows: the rule
+   covers your Wi-Fi's profile; Ubuntu: `ufw` is off or has the rule)
+5. the database password works. The password is taken from `PGPASSWORD` if that is set, otherwise **it asks for
+   the password of the `postgres` user** (3 tries). It is never saved in a file. A missing database or table is
+   created after asking (step 4)
+6. the broker answers on both 1883 and 9001
 
-After the one-time setup above, double-click **`start.bat`** (or run it in cmd, inside the project folder).
-It checks first and starts afterwards, and tells you in plain words what is wrong if something is:
-
-- the Python packages are installed (in `.venv`)
-- `MQTT_HOST` in `esp32_mqtt/config.h` is really this computer's address (and offers to fix it; a board must
-  then be uploaded again, because the address is stored inside its program)
-- the Mosquitto and PostgreSQL services run, and starts them if not (Windows asks for administrator
-  permission for just that step)
-- nothing else holds ports 1883 / 9001, Mosquitto does not listen on this computer only, there is no second
-  Mosquitto, `mosquitto.conf` has the listeners, and the firewall rule covers your Wi-Fi's profile (Private)
-- the database password works: it is taken from `PGPASSWORD` if set, otherwise asked (never saved)
-- the broker answers on both 1883 and 9001
-
-Then it opens `subscriber.py` and `api.py` in their own Windows Terminal tabs (separate windows if Windows
-Terminal is not installed), waits a few seconds and lists which boards are sending. A second subscriber is never
+If nothing is marked **[FAIL]**, it starts `subscriber.py` and `api.py`, waits a few seconds and lists which
+boards are sending and whether the API answers, then prints the dashboard address. A second subscriber is never
 started: two would store every reading twice.
 
-`start.bat --check` only looks and changes nothing. `start.bat --stop` stops `subscriber.py` and `api.py` (the
-services keep running). `start.bat -y` answers yes to its questions. `start.bat --every 30` sets how often the subscriber stores a
-reading, in seconds. Ctrl+C in a tab stops that program.
+```
+[ OK ]  checked and fine          [WARN]  works, but look at it          [FAIL]  must be fixed first
+```
 
-## Checking that everything is running
+**Where the two programs run.** Windows: in two tabs of Windows Terminal (Ctrl+C in a tab stops that program).
+Ubuntu: in a tmux session called `iot`, so they keep running when you close the terminal or the SSH connection:
 
-| Check | Command | Good result |
+```
+tmux attach -t iot        # look at them; Ctrl+B then n switches window, Ctrl+B then d leaves them running
+```
+
+Without tmux they run in the background and write to `logs/subscriber.log` and `logs/api.log`
+(`tail -f logs/subscriber.log`). After a reboot, just run the start script again.
+
+Options (type them after `start.bat` / `.venv/bin/python start.py`):
+
+| Option | What it does |
+|---|---|
+| `--check` | only look, change and start nothing |
+| `--stop` | stop `subscriber.py` and `api.py` (Mosquitto and PostgreSQL keep running) |
+| `--every 30` | the subscriber stores one reading per board every 30 seconds instead of 100 (`0` = every reading) |
+| `-y` | answer "yes" to its questions (fix `config.h`, install packages, create the database) |
+
+### When the start script complains
+
+| It says | It means, and what to do |
+|---|---|
+| `There is no .venv folder yet` (Windows) / `missing packages` | do step 3 |
+| `MQTT_HOST in config.h is X, but this computer is Y` | the board would connect to the wrong address. Answer yes to fix `config.h`, then **upload the sketch to every board again**. To stop it changing, reserve a fixed address for this computer in the router |
+| `no Mosquitto / PostgreSQL service found` | it is not installed, or has an unusual service name (Ubuntu: the apt line under "What you need") |
+| `… did not start` | Windows: `net start <name>` in an administrator cmd. Ubuntu: `sudo systemctl start <name>` and `journalctl -u <name> -n 30`. For PostgreSQL on Windows see the "Connection refused" box in step 4 |
+| `nothing listens on port 1883 / 9001` | Mosquitto is not running, or its settings lack the listeners (step 1) |
+| `port 1883 is held by <program>, not Mosquitto` | another program is using the port (another MQTT broker, Docker, …): stop it |
+| `Mosquitto … only listens on this computer (127.0.0.1)` | write `listener 1883` without an address (step 1) |
+| `Mosquitto also listens on port(s) …` / `2 Mosquitto processes are running` | a second broker is running, probably one started by hand next to the service: stop one |
+| `the Mosquitto settings lack: …` | add the missing lines (step 1) |
+| `no inbound firewall rule allows TCP port 1883` (Windows) / `ufw is on and has no rule for TCP port 1883` | add the rule (step 2) |
+| `the firewall rule only covers Private networks, but this Wi-Fi is Public` | set the Wi-Fi network profile to Private (step 2) |
+| `ufw is on, but its rules cannot be read without sudo` | only a notice. Check with `sudo ufw status` that 1883/tcp is allowed |
+| `wrong PostgreSQL password` / `three wrong passwords` | it is the password of the `postgres` user. On Ubuntu a fresh install has none yet: set it (step 4) |
+| `cannot connect to PostgreSQL` | the service is not running, or PostgreSQL uses another port: see `IOT_DB_DSN` below |
+| `the database "iot" does not exist` / `has no readings table` | answer yes when it offers to create them, or do it by hand (step 4) |
+| `subscriber.py is already running` | fine. To restart it: `--stop`, then start again |
+| `port 8000 is used by something else` | close that program, or set `IOT_API_PORT` to another port |
+| `no board has sent anything` | no board is powered, not uploaded since `config.h` changed, on the wrong Wi-Fi, or `MQTT_HOST` is wrong. A board that has connected flashes its LED for 3 seconds |
+| `api.py does not answer` | look at the `api` tab / `logs/api.log` for its error message |
+
+### Settings
+
+Normally none are needed. To change one, set it before the start script: Windows `set NAME=value` in cmd
+(permanently: `setx NAME "value"`, then a new cmd window); Ubuntu `export NAME=value` in the terminal (permanently:
+put that line in `~/.bashrc`; do not do this for the password, as it would sit in a file).
+
+| Name | Default | Meaning |
 |---|---|---|
-| PostgreSQL | `sc query postgresql-x64-18` | `STATE : 4 RUNNING` |
-| Broker | `netstat -ano \| findstr ":1883 :9001"` | two `LISTENING` lines |
-| Messages arriving | `mosquitto_sub -h localhost -t "sensors/#" -v` | a reading every 5 s |
-| Board status | `mosquitto_sub -h localhost -t "sensors/+/status" -v` | `online` for every connected board (`offline` for one that vanished) |
-| Rows being saved | the `SELECT` in step 4 | a new row per device every 100 seconds (the board blinks) |
-| History API | open `http://localhost:8000/api/devices` | a list with your device ids |
+| `PGPASSWORD` | asked each time | password of the database user |
+| `IOT_DB_DSN` | `host=localhost port=5432 dbname=iot user=postgres` | how to reach the database (another port: `... port=5433 ...`; another user: `... user=name`) |
+| `IOT_SAVE_EVERY_S` | `100` | seconds between two stored readings of one board (or `--every`) |
+| `IOT_KEEP_DAYS` | `7` | readings older than this are deleted when the subscriber starts, then once a day |
+| `IOT_API_PORT` / `IOT_API_HOST` | `8000` / `0.0.0.0` | where `api.py` listens |
+| `MOSQUITTO_CONF` | Windows: `C:\Program Files\Mosquitto\mosquitto.conf`, Ubuntu: `/etc/mosquitto/mosquitto.conf` | only if Mosquitto's main config is elsewhere (Ubuntu: its `conf.d` folder is read too) |
 
-Test without hardware:
+## The dashboard
+
+With the start script done, open **http://localhost:8000** on this computer, or **http://&lt;computer-ip&gt;:8000**
+from a phone or laptop on the same network. The bar at the top should say **connected** and "History: from the
+database". It shows a rotatable 3D floor plan (3 floors, 16 rooms, each with an id such as `G01`) with the live
+values.
+
+- **Putting a board in a room:** a board that has no room yet is listed under **New boards**. Choose **Place**,
+  then click a green (free) room. A room with a board has **Move to another room** and **Take out of room**.
+  Each room holds one board. The choice is saved in the database, so every computer and phone shows the same rooms.
+- **Offline:** a room turns Offline about 8 seconds after its board vanishes (the board's *Last Will* message),
+  or after 30 seconds without a reading.
+- **History:** the charts and the Today card come from the database (one stored point per 100 seconds by default,
+  readings of the last 7 days), with live readings added on top.
+
+Topics, for anyone building another dashboard: `sensors/<device_id>/data` carries
+`{"temperature": 23.4, "humidity": 45.0, "heat_index": 23.1}`; `sensors/<device_id>/status` carries `online` or
+`offline` (retained); `sensors/<device_id>/saved` carries `saved` after each stored reading. The API:
+`GET /api/devices`, `GET /api/history?device=<id>&range=1h|24h|7d`, `POST /api/devices/room`.
+
+## Starting by hand (without the start script)
+
+Only needed to see what the script does. First the services: Windows (administrator cmd)
+`net start mosquitto` and `net start postgresql-x64-18`; Ubuntu `sudo systemctl start mosquitto postgresql`.
+Then, in **two** more terminals inside the project folder, each with the virtual environment active
+(Windows `.venv\Scripts\activate`, Ubuntu `source .venv/bin/activate`) and the password set
+(Windows `set PGPASSWORD=<password>`, Ubuntu `export PGPASSWORD=<password>`):
+
+```
+python subscriber.py
+python api.py
+```
+
+`subscriber.py` should print `Connected to PostgreSQL`, `Connected to MQTT broker` and, for each board, a
+`-> saved` line (the first reading is saved at once, then one every 100 seconds). To watch Mosquitto in its own
+window instead of as a service: stop the service, then `mosquitto -c <config file> -v`
+(Windows: `cd "C:\Program Files\Mosquitto"` first).
+
+Useful checks:
+
+| Check | Windows | Ubuntu | Good result |
+|---|---|---|---|
+| PostgreSQL | `sc query postgresql-x64-18` | `systemctl status postgresql` | running / active |
+| Broker ports | `netstat -ano \| findstr ":1883 :9001"` | `ss -ltn \| grep -E ':(1883\|9001)'` | two `LISTEN` lines |
+| Messages arriving | `mosquitto_sub -h localhost -t "sensors/#" -v` | same | a reading every 5 s |
+| Board status | `mosquitto_sub -h localhost -t "sensors/+/status" -v` | same | `online` for every connected board |
+| Rows being saved | `psql -h localhost -U postgres -d iot -c "SELECT * FROM readings ORDER BY recorded_at DESC LIMIT 10;"` | same | a new row per board every 100 seconds |
+| API | open `http://localhost:8000/api/devices` | `curl localhost:8000/api/devices` | a list with your device ids |
+
+Test without hardware (Windows quoting; on Ubuntu use single quotes around the JSON):
 `mosquitto_pub -h localhost -t sensors/test/data -m "{\"temperature\": 24.5, \"humidity\": 50}"`
 
 ## macOS notes
 
+`start.py` also runs there (`.venv/bin/python start.py`), but it cannot start services or check the firewall:
 - Mosquitto config: `/opt/homebrew/etc/mosquitto/mosquitto.conf` (same lines as step 1);
   start/stop with `brew services start mosquitto` / `brew services stop mosquitto`.
-- Python: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then run
-  `IOT_DB_DSN="dbname=iot" .venv/bin/python subscriber.py`.
+- Python: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then
+  `IOT_DB_DSN="dbname=iot" .venv/bin/python start.py` (the default database user does not exist on a Homebrew
+  PostgreSQL, so it connects as your own user).
