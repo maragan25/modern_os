@@ -17,13 +17,9 @@ CREATE INDEX IF NOT EXISTS readings_device_time
 
 -- Which room each ESP32 is in. The dashboard sets it (api.py: POST /api/devices/room).
 -- room_id is NULL for a board that has no room yet: the dashboard lists it under "New boards".
--- UNIQUE: at most one board per room. Room ids (G01, F03, ...) are the ones in dashboard/index.html.
+-- UNIQUE: at most one board per room. Room ids (A07-02, A07-24B, ...) are the ones in dashboard/index.html.
 CREATE TABLE IF NOT EXISTS devices (
     device_id   TEXT         PRIMARY KEY,
     room_id     TEXT         UNIQUE,
     updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
-
--- The first board starts in the living room. Only once: if esp32-room1 already has a row (it was
--- moved or taken out) or G01 already has a board, nothing happens.
-INSERT INTO devices (device_id, room_id) VALUES ('esp32-room1', 'G01') ON CONFLICT DO NOTHING;

@@ -192,7 +192,7 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
 /* Building: 3D floor plan + room list */
 .building .card-head { margin-bottom: 16px; }
 .building-body { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 16px; }
-.stage { position: relative; height: 420px; border-radius: 10px; border: 1px solid var(--border); overflow: hidden;
+.stage { position: relative; height: 500px; border-radius: 10px; border: 1px solid var(--border); overflow: hidden;
   background: radial-gradient(ellipse 80% 70% at 50% 42%, var(--card) 0%, var(--canvas) 100%);
   touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
 .stage:focus-visible { outline: 2px solid var(--hum); outline-offset: 2px; }
@@ -218,7 +218,7 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
 
 .rooms { display: flex; flex-direction: column; min-width: 0; }
 .rooms-summary { margin: 0 0 8px; font-size: 12px; color: var(--body); }
-.room-list { display: grid; gap: 2px; align-content: start; overflow: auto; max-height: 392px; margin: 0; padding: 0; list-style: none; }
+.room-list { display: grid; gap: 2px; align-content: start; overflow: auto; max-height: 472px; margin: 0; padding: 0; list-style: none; }
 .room-btn { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px;
   padding: 8px 10px; border: 0; border-radius: var(--radius-ctl); background: transparent; text-align: left; }
 .room-btn:hover { background: var(--chip); }
@@ -301,7 +301,7 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
   <header class="top">
     <div>
       <p class="eyebrow" id="building-eyebrow">Room climate</p>
-      <h1>Home</h1>
+      <h1>Floor 7A</h1>
     </div>
     <div class="top-right">
       <div class="seg" role="group" aria-label="Temperature unit" id="unit">
@@ -325,7 +325,7 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
       <div class="building-body">
         <div class="stage" id="stage" tabindex="0" role="img" aria-label="3D floor plan">
           <canvas id="plan"></canvas>
-          <p class="stage-hint">Drag or swipe sideways to rotate · scroll to change floor · click a room</p>
+          <p class="stage-hint">Drag or swipe sideways to rotate · click a room</p>
           <div class="stage-tools">
             <button type="button" class="icon-btn" id="rot-left" aria-label="Rotate left" title="Rotate left"><svg viewBox="0 0 16 16"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4"/><path d="M3.5 2.2v2.6h2.6"/></svg></button>
             <button type="button" class="icon-btn" id="rot-right" aria-label="Rotate right" title="Rotate right"><svg viewBox="0 0 16 16"><path d="M12.8 8a4.8 4.8 0 1 1-1.4-3.4"/><path d="M12.5 2.2v2.6H9.9"/></svg></button>
@@ -475,35 +475,44 @@ const RANGES = {
 
 /* ---------- Building ---------- */
 
-// Floors from the bottom up; level sets the stacking order in the 3D view.
+// Floors from the bottom up; level sets the stacking order in the 3D view. With one floor the
+// floor buttons are hidden; more floors can be added here later (each room says which floor it is on).
 const FLOORS = [
-  { id: "B", name: "Basement", level: 0 },
-  { id: "G", name: "Ground floor", level: 1 },
-  { id: "F", name: "First floor", level: 2 },
+  { id: "7A", name: "Floor 7A", level: 0 },
 ];
-const BUILDING = { w: 15, d: 10 };   // footprint in metres
+// Floor 7A is L-shaped: the long wing along the bottom, the north wing going up on the right.
+// x runs west -> east, y runs north -> south, in metres (sizes are rough, positions follow the sketch).
+// footprint = the rectangles the floor slab is made of, each [x, y, width, depth].
+const BUILDING = { w: 38, d: 31.5, footprint: [[0, 16, 38, 15.5], [24, 0, 14, 16], [20, 14, 4, 2]] };
 
-// Every room has a unique id (floor letter + number). rect = [x, y, width, depth] in metres.
+// Every room has a unique id: A07-<room number>. short is what the plan shows on the room's label.
+// rect = [x, y, width, depth] in metres. The space between the rooms is corridor and open hall.
 // Which ESP32 is in which room is NOT written here: it is saved in the database (devices table)
 // and chosen on the dashboard. A board without a room is listed under "New boards" until someone
 // places it. room.device is filled in from the database when the page loads.
 const ROOMS = [
-  { id: "B01", floor: "B", name: "Garage",       rect: [0, 0, 9, 10] },
-  { id: "B02", floor: "B", name: "Storage",      rect: [9, 0, 6, 5] },
-  { id: "B03", floor: "B", name: "Boiler room",  rect: [9, 5, 6, 5] },
-  { id: "G01", floor: "G", name: "Living room",  rect: [0, 0, 7, 6] },
-  { id: "G02", floor: "G", name: "Kitchen",      rect: [7, 0, 4, 6] },
-  { id: "G03", floor: "G", name: "Dining room",  rect: [11, 0, 4, 6] },
-  { id: "G04", floor: "G", name: "Study",        rect: [0, 6, 5, 4] },
-  { id: "G05", floor: "G", name: "Hallway",      rect: [5, 6, 4, 4] },
-  { id: "G06", floor: "G", name: "Guest WC",     rect: [9, 6, 2, 4] },
-  { id: "G07", floor: "G", name: "Utility room", rect: [11, 6, 4, 4] },
-  { id: "F01", floor: "F", name: "Bedroom",      rect: [0, 0, 6, 6] },
-  { id: "F02", floor: "F", name: "Bathroom",     rect: [6, 0, 4, 5] },
-  { id: "F03", floor: "F", name: "Kids' room",   rect: [10, 0, 5, 5] },
-  { id: "F04", floor: "F", name: "Landing",      rect: [6, 5, 4, 5] },
-  { id: "F05", floor: "F", name: "Office",       rect: [0, 6, 6, 4] },
-  { id: "F06", floor: "F", name: "Guest room",   rect: [10, 5, 5, 5] },
+  // long wing, south row (west -> east)
+  ["07A", [0, 27, 4.5, 4.5]], ["07", [4.5, 27, 4.5, 4.5]], ["06", [9, 27, 3.5, 4.5]], ["05", [12.5, 27, 4.5, 4.5]],
+  ["04", [17, 27, 4.5, 4.5]], ["03", [21.5, 27, 6.5, 4.5]], ["02", [28, 27, 5, 4.5]],
+  // long wing, north row (west -> east)
+  ["11", [0, 16, 4, 3]], ["12", [4, 16, 4.5, 3]], ["13", [8.5, 16, 3.5, 3]], ["14", [12, 16, 4, 3]], ["15", [16, 16, 4, 3]],
+  // island in the middle, corridor all around it (west -> east)
+  ["10", [5.5, 21.5, 3.5, 3]], ["09", [9, 21.5, 5, 3]], ["08", [14, 21.5, 5, 3]],
+  // the central core (elevators and stairs above it are AREAS) and the east wall; 02B reaches down to 02
+  ["02C", [25, 22, 5, 3]], ["02A", [33, 20, 5, 3]], ["02B", [33, 23, 5, 4]],
+  // north wing: 24B at the top of the corridor, west side 24A, east side 24C, 25, 26, 27 (north -> south)
+  ["24A", [24, 0, 5.5, 7]], ["24B", [29.5, 0, 2.5, 4]], ["24C", [32, 0, 6, 6.5]],
+  ["25", [32, 6.5, 6, 2.5]], ["26", [32, 9, 6, 2]], ["27", [32, 11, 6, 3]],
+].map(([num, rect]) => ({ id: `A07-${num}`, short: num, floor: "7A", name: `A07-${num}`, rect }));
+
+// Shared spaces without a room number: drawn and labelled, but not rooms (no sensor, can't be selected).
+const AREAS = [
+  { name: "Toilets",   floor: "7A", rect: [24, 7, 5.5, 2] },
+  { name: "Storage",   floor: "7A", rect: [24, 9.5, 5.5, 1.5] },
+  { name: "Stairs",    floor: "7A", rect: [24, 11, 5, 3] },
+  { name: "Elevators", floor: "7A", rect: [25, 17.5, 5, 2] },
+  { name: "Stairs",    floor: "7A", rect: [25, 19.5, 5, 2.5] },
+  { name: "",          floor: "7A", rect: [33, 27, 5, 4.5] },   // empty end of the building, under 02B
 ];
 // A board's data: history = one entry per live MQTT message; stored = points from the database per range.
 // It lives on the room the board is in, and moves with the board when the board changes room.
@@ -616,7 +625,7 @@ async function syncRooms() {
   } catch (e) { console.warn("Rooms:", e.message); }
 }
 
-const startRoom = ROOM[location.hash.slice(1)] ?? ROOM[store.get("room")] ?? ROOM.G01;
+const startRoom = ROOM[location.hash.slice(1)] ?? ROOM[store.get("room")] ?? ROOMS[0];
 const state = {
   unit: store.get("unit") === "F" ? "F" : "C",
   range: RANGES[store.get("range")] ? store.get("range") : "24h",
@@ -1111,7 +1120,7 @@ function render() {
   renderNewBoards();
   renderPlaceBar();
   renderBoardActions();
-  $("room-eyebrow").innerHTML = `${FLOOR[room.floor].name} · Room <code>${room.id}</code>`;
+  $("room-eyebrow").innerHTML = FLOOR[room.floor].name + (room.name === room.id ? "" : ` · Room <code>${room.id}</code>`);
   $("room-name").textContent = room.name;
 
   const pts = readings();
@@ -1220,6 +1229,7 @@ function renderFacts(pts, now, off) {
 // Both lists are built once and then updated in place, so keyboard focus survives the 5-second refresh.
 function renderFloors() {
   const seg = $("floor");
+  seg.hidden = FLOORS.length < 2;   // one floor: nothing to choose
   if (!seg.children.length) {
     // top floor first, like the buttons in a lift; a dot marks floors with a room that needs attention
     seg.innerHTML = FLOORS.slice().reverse().map((f) =>
@@ -1239,9 +1249,11 @@ function renderRooms() {
   const list = $("room-list");
   if (list.dataset.floor !== state.floor) {
     list.dataset.floor = state.floor;
-    list.innerHTML = rooms.map((r) =>
+    // sorted by room number (02, 02A, 02B, 02C, 03, ...); the id line only when the name differs from it
+    const byNumber = rooms.slice().sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+    list.innerHTML = byNumber.map((r) =>
       `<li><button type="button" class="room-btn" data-room="${r.id}"><i class="sdot"></i>` +
-      `<span><span class="name">${r.name}</span><span class="rid">${r.id}</span></span><span class="vals"></span></button></li>`).join("");
+      `<span><span class="name">${r.name}</span>${r.name === r.id ? "" : `<span class="rid">${r.id}</span>`}</span><span class="vals"></span></button></li>`).join("");
   }
   for (const b of list.querySelectorAll("button")) {
     const r = ROOM[b.dataset.room], s = roomStatus(r), cur = latest(r);
@@ -1256,7 +1268,7 @@ function renderRooms() {
   }
   const sensors = ROOMS.filter((r) => r.device).length;
   const bad = ROOMS.filter((r) => !["ok", "none"].includes(roomStatus(r))).length;
-  $("building-eyebrow").textContent = `Room climate · ${FLOORS.length} floors, ${ROOMS.length} rooms, ` +
+  $("building-eyebrow").textContent = `Room climate · ` + (FLOORS.length > 1 ? `${FLOORS.length} floors, ` : "") + `${ROOMS.length} rooms, ` +
     `${sensors} sensor${sensors === 1 ? "" : "s"}` + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "");
   $("stage").setAttribute("aria-label", `3D floor plan of the ${FLOOR[state.floor].name.toLowerCase()}. ${$("rooms-summary").textContent}. Arrow keys rotate, Page Up and Page Down change floor; choose a room from the list.`);
 }
@@ -1356,7 +1368,7 @@ const SLAB = 0.3;
 const FONT = getComputedStyle(document.body).fontFamily;
 
 const view = {
-  yaw: -0.65, pitch: 0.92,       // radians: rotation around the building, and angle above the horizon
+  yaw: -0.22, pitch: 0.92,       // radians: rotation (-0.22 = almost straight on, north wing at the back) and angle above the horizon
   yawTo: null, pitchTo: null,    // targets for button / keyboard rotation, eased each frame
   auto: false,                   // slow spin, only when the auto-rotate button is on
   zCam: FLOOR[state.floor].level * LEVEL_GAP,
@@ -1494,15 +1506,18 @@ function drawPlan(time) {
     const active = f.id === state.floor;
     ctx.globalAlpha = fs.alpha;
 
-    // floor slab
-    drawBox(ctx, cam, { x0: 0, y0: 0, x1: BUILDING.w, y1: BUILDING.d, z0: z - SLAB, z1: z }, {
+    // floor slab: one box per footprint rectangle, far ones first so the near ones cover the seams
+    const slabs = BUILDING.footprint.map(([x, y, w, d]) => ({ x0: x, y0: y, x1: x + w, y1: y + d, z0: z - SLAB, z1: z,
+      depth: cam.depth(x + w / 2, y + d / 2, z) })).sort((a, b) => a.depth - b.depth);
+    for (const b of slabs) drawBox(ctx, cam, b, {
       top: rgb(mix(P.card, P.ink, 0.05)),
       side: (k) => rgb(mix(P.border, P.ink, 0.3 - 0.2 * k)),
       edge: rgb(mix(P.border, P.ink, 0.12)),
     });
 
     // floor name next to the corner nearest the viewer
-    const corners = [[0, 0], [BUILDING.w, 0], [BUILDING.w, BUILDING.d], [0, BUILDING.d]].map(([x, y]) => cam.p(x, y, z - SLAB));
+    const corners = BUILDING.footprint.flatMap(([x, y, w, d]) => [[x, y], [x + w, y], [x + w, y + d], [x, y + d]])
+      .map(([x, y]) => cam.p(x, y, z - SLAB));
     const near = corners.reduce((a, b) => (b[1] > a[1] ? b : a));
     ctx.font = `500 12px ${FONT}`; ctx.fillStyle = rgb(P.muted); ctx.textAlign = "center"; ctx.textBaseline = "top";
     ctx.fillText(f.name, near[0], near[1] + 8);
@@ -1528,11 +1543,19 @@ function drawPlan(time) {
       }
     }
 
-    // walls: a thin box along each side of every room, drawn far to near
+    // shared spaces (toilets, stairs, ...): a darker floor; their name is drawn below, after the walls
+    const areas = AREAS.filter((a) => a.floor === f.id);
+    for (const a of areas) {
+      const [x, y, w, d] = a.rect;
+      poly(ctx, [cam.p(x, y, z), cam.p(x + w, y, z), cam.p(x + w, y + d, z), cam.p(x, y + d, z)], rgb(mix(P.card, P.ink, 0.11)), rgb(mix(P.border, P.ink, 0.08)));
+    }
+
+    // walls: a thin box along each side of every room and shared space, drawn far to near
     const walls = [];
-    for (const r of rooms) {
+    for (const r of [...rooms, ...areas]) {
       const [x, y, w, d] = r.rect, t = WALL_T;
-      const top = z + WALL_H * (active ? 0.75 + 0.45 * view.wallH[r.id] * (r.id === state.room ? 1 : 0.55) : 0.75);
+      const grow = r.id ? 0.45 * view.wallH[r.id] * (r.id === state.room ? 1 : 0.55) : 0;   // shared spaces stay low
+      const top = z + WALL_H * (active ? 0.75 + grow : 0.75);
       for (const b of [
         { x0: x, y0: y, x1: x + w, y1: y + t }, { x0: x, y0: y + d - t, x1: x + w, y1: y + d },
         { x0: x, y0: y + t, x1: x + t, y1: y + d - t }, { x0: x + w - t, y0: y + t, x1: x + w, y1: y + d - t },
@@ -1547,6 +1570,12 @@ function drawPlan(time) {
     for (const b of walls) drawBox(ctx, cam, b, wallColors);
 
     if (!active) continue;
+    ctx.font = `500 11px ${FONT}`; ctx.fillStyle = rgb(P.muted); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const a of areas) {
+      const [x, y, w, d] = a.rect, [px, py] = cam.p(x + w / 2, y + d / 2, z);
+      if (a.name) ctx.fillText(a.name, px, py);
+    }
+    ctx.textAlign = "left";
     for (const r of rooms) {
       const [x, y, w, d] = r.rect;
       const box = [];
@@ -1571,11 +1600,12 @@ function drawPlan(time) {
       ctx.beginPath(); ctx.moveTo(base[0], base[1]); ctx.lineTo(anchor[0], anchor[1] - lift + 4);
       ctx.strokeStyle = rgb(P.ink, 0.5); ctx.lineWidth = 1.5; ctx.stroke();
       ctx.beginPath(); ctx.arc(base[0], base[1], 3.5, 0, 2 * Math.PI); ctx.fillStyle = rgb(P.ink); ctx.fill();
-      const rect = pill(ctx, anchor[0], anchor[1] - lift, `${r.name}  ${vals}`, { size: 12, bold: true, bg: rgb(P.btn), fg: rgb(P.btnFg), dot });
+      const rect = pill(ctx, anchor[0], anchor[1] - lift, `${r.short ?? r.name}  ${vals}`, { size: 12, bold: true, bg: rgb(P.btn), fg: rgb(P.btnFg), dot });
       view.labels.push({ id: r.id, rect });
     } else {
-      const text = state.placing && !r.device ? "Put here" : s === "none" ? r.id : noData ? statusText(r, s) : tempStr(cur.temp);
-      const rect = pill(ctx, anchor[0], anchor[1], text, { size: 11, bold: s !== "none", title: r.name, titleFg: rgb(P.body), bg: rgb(P.card), fg: rgb(s === "none" ? P.muted : P.ink), border: rgb(P.border), dot });
+      const short = r.short ?? r.id;
+      const text = state.placing && !r.device ? "Put here" : s === "none" ? short : noData ? statusText(r, s) : tempStr(cur.temp);
+      const rect = pill(ctx, anchor[0], anchor[1], text, { size: 11, bold: s !== "none", title: s === "none" && !state.placing ? null : short, titleFg: rgb(P.body), bg: rgb(P.card), fg: rgb(s === "none" ? P.muted : P.ink), border: rgb(P.border), dot });
       view.labels.push({ id: r.id, rect });
     }
   }

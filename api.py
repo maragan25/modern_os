@@ -20,7 +20,7 @@ Open the dashboard:
 Try the API:
     http://localhost:8000/api/devices
     http://localhost:8000/api/history?device=esp32-room1&range=24h
-    POST http://localhost:8000/api/devices/room   {"device": "esp32-a1b2c3", "room": "G02"}
+    POST http://localhost:8000/api/devices/room   {"device": "esp32-a1b2c3", "room": "A07-02"}
          ("room": null takes the board out of its room)
 """
 import json
@@ -43,7 +43,7 @@ PORT = int(os.environ.get("IOT_API_PORT", "8000"))
 DASHBOARD_DIR = Path(__file__).resolve().parent / "dashboard"
 SCHEMA_FILE = Path(__file__).resolve().parent / "schema.sql"
 DEVICE_ID = re.compile(r"[\w.-]{1,64}")   # what can appear in sensors/<device_id>/data
-ROOM_ID = re.compile(r"[A-Z][0-9]{2}")    # room ids as in dashboard/index.html: G01, F03, ...
+ROOM_ID = re.compile(r"[A-Za-z0-9-]{1,16}")   # room ids as in dashboard/index.html: A07-02, A07-24B, ...
 FILE_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css"}
 
 # range -> (how far back to look, size of one bucket). Each gives a few hundred points:
@@ -99,13 +99,13 @@ def get_devices(params):
 
 
 def set_room(body):
-    """Puts a board in a room ({"device": ..., "room": "G02"}) or takes it out ("room": null).
+    """Puts a board in a room ({"device": ..., "room": "A07-02"}) or takes it out ("room": null).
     A room holds one board: a room that already has another one is refused with 409."""
     device, room = body.get("device"), body.get("room")
     if not isinstance(device, str) or not DEVICE_ID.fullmatch(device):
         raise BadRequest("device must be a device id such as esp32-a1b2c3")
     if room is not None and (not isinstance(room, str) or not ROOM_ID.fullmatch(room)):
-        raise BadRequest("room must be a room id such as G02, or null")
+        raise BadRequest("room must be a room id such as A07-02, or null")
     with psycopg.connect(DB_DSN) as conn:
         ensure_schema(conn)
         try:

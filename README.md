@@ -331,8 +331,9 @@ put that line in `~/.bashrc`; do not do this for the password, as it would sit i
 
 With the start script done, open **http://localhost:8000** on this computer, or **http://&lt;computer-ip&gt;:8000**
 from a phone or laptop on the same network. The bar at the top should say **connected** and "History: from the
-database". It shows a rotatable 3D floor plan (3 floors, 16 rooms, each with an id such as `G01`) with the live
-values.
+database". It shows a rotatable 3D floor plan of floor 7A (24 rooms, ids `A07-02` … `A07-27`, e.g. `A07-24B`)
+with the live values. Toilets, storage, stairs and elevators are drawn grey: they are not rooms and can't hold a
+board. The rooms are listed in `ROOMS` in `dashboard/index.html` (rough sizes, real positions).
 
 - **Putting a board in a room:** a board that has no room yet is listed under **New boards**. Choose **Place**,
   then click a green (free) room. A room with a board has **Move to another room** and **Take out of room**.
