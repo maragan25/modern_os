@@ -31,6 +31,8 @@ from datetime import datetime
 import paho.mqtt.client as mqtt
 import psycopg
 
+import dbconfig   # database login: db_settings.py (see dbconfig.py)
+
 MQTT_HOST = "localhost"
 MQTT_PORT = 1883
 MQTT_TOPIC = "sensors/+/data"
@@ -61,18 +63,18 @@ SAVE_EVERY_S = save_interval()
 KEEP_DAYS = int(os.environ.get("IOT_KEEP_DAYS", 7))
 CLEANUP_EVERY_S = 24 * 60 * 60
 
-# Windows PostgreSQL listens on localhost and logs in as the "postgres" user.
-# The password is NOT stored here: set it in the terminal first, e.g.
-#   cmd:         set PGPASSWORD=your-password
-#   PowerShell:  $env:PGPASSWORD="your-password"
+# The database login (user, password) is in db_settings.py: copy db_settings.example.py to
+# db_settings.py and fill it in. PGPASSWORD still works when DB_PASSWORD is empty.
 # (On Erin's Mac the old value "dbname=iot" works: set IOT_DB_DSN=dbname=iot)
-DB_DSN = os.environ.get("IOT_DB_DSN", "host=localhost port=5432 dbname=iot user=postgres")
+DB_DSN = dbconfig.DSN
 
 try:
-    db = psycopg.connect(DB_DSN, autocommit=True)
+    db = dbconfig.connect(autocommit=True)
 except psycopg.OperationalError as e:
-    raise SystemExit(f"Could not connect to PostgreSQL ({DB_DSN}):\n{e}\n"
-                     "Is the PostgreSQL service running, and is PGPASSWORD set in this terminal?")
+    hint = ("No password was found: fill in DB_PASSWORD in db_settings.py (or run start.py, which asks for it)."
+            if dbconfig.PASSWORD is None else
+            f"The password used came from {dbconfig.PASSWORD_SOURCE}. Is it the right one, and is PostgreSQL running?")
+    raise SystemExit(f"Could not connect to PostgreSQL ({DB_DSN}):\n{e}\n{hint}")
 print(f"Connected to PostgreSQL ({DB_DSN})")
 
 def delete_old_readings():
@@ -80,7 +82,7 @@ def delete_old_readings():
     because the MQTT callbacks use `db` and a connection must not be shared by two threads."""
     while True:
         try:
-            with psycopg.connect(DB_DSN, autocommit=True) as conn:
+            with dbconfig.connect(autocommit=True) as conn:
                 deleted = conn.execute(
                     "DELETE FROM readings WHERE recorded_at < now() - make_interval(days => %s)",
                     (KEEP_DAYS,),

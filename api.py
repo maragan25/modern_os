@@ -12,7 +12,7 @@ When it starts it runs schema.sql (safe to run again), so that table is created 
 
 It also serves the dashboard itself, so the page and its data come from one address.
 
-Run (same PGPASSWORD as for subscriber.py):
+Run (the database login comes from db_settings.py, same as for subscriber.py):
     python api.py
 Open the dashboard:
     http://localhost:8000              (on this computer)
@@ -32,9 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 import psycopg
 
-# Same database settings as subscriber.py. The password is not here: psycopg reads
-# the PGPASSWORD environment variable by itself.
-DB_DSN = os.environ.get("IOT_DB_DSN", "host=localhost port=5432 dbname=iot user=postgres")
+import dbconfig   # database login: db_settings.py (see dbconfig.py), same as subscriber.py
 # 0.0.0.0 = other devices on the network can open the dashboard too (Windows still asks the
 # firewall: port 8000 must be in the "Mosquitto" rule, see README step 2). Set IOT_API_HOST=127.0.0.1
 # to allow only this computer.
@@ -80,7 +78,7 @@ def ensure_schema(conn):
 def get_devices(params):
     """Every device the database knows (it saved a reading, or it has a room), with the time of its
     last reading (null if none is left) and its room (null = no room yet)."""
-    with psycopg.connect(DB_DSN) as conn:
+    with dbconfig.connect() as conn:
         ensure_schema(conn)
         rows = conn.execute(
             """
@@ -106,7 +104,7 @@ def set_room(body):
         raise BadRequest("device must be a device id such as esp32-a1b2c3")
     if room is not None and (not isinstance(room, str) or not ROOM_ID.fullmatch(room)):
         raise BadRequest("room must be a room id such as A07-02, or null")
-    with psycopg.connect(DB_DSN) as conn:
+    with dbconfig.connect() as conn:
         ensure_schema(conn)
         try:
             conn.execute(
@@ -140,7 +138,7 @@ def get_history(params):
     # look_back and bucket come from the RANGES table above, never from the request,
     # and device is passed as a parameter (%s), so nothing the browser sends is ever
     # pasted into the SQL text.
-    with psycopg.connect(DB_DSN) as conn:
+    with dbconfig.connect() as conn:
         rows = conn.execute(
             """
             SELECT date_bin(%(bucket)s::interval, recorded_at, TIMESTAMPTZ '2000-01-01') AS t,
@@ -280,7 +278,7 @@ if __name__ == "__main__":
     except OSError as e:
         raise SystemExit(f"Could not listen on port {PORT}: {e}\nIs api.py already running in another window?")
     try:
-        with psycopg.connect(DB_DSN) as conn:
+        with dbconfig.connect() as conn:
             ensure_schema(conn)
         print("Database ready (schema.sql checked)")
     except psycopg.Error as e:

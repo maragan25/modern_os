@@ -146,13 +146,35 @@ a password is required. Set one:
 sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'choose-a-password';"
 ```
 
-Remember it: the start script asks for it each time. (`psql -U postgres` on its own fails with *"Peer
+Remember it: it goes into `db_settings.py` below. (`psql -U postgres` on its own fails with *"Peer
 authentication failed"*: that is the other kind of login, which wants a *Linux* user called postgres. Use
 `sudo -u postgres psql` for a shell as the database owner, or `psql -h localhost -U postgres -d iot` to log in
 with the password.)
 
+**Tell the programs the login: `db_settings.py`.** `start.py`, `subscriber.py` and `api.py` read the database user
+and password from one file, `db_settings.py`, in the project folder. The first time you run the start script it
+creates that file for you (or copy it yourself: `copy db_settings.example.py db_settings.py` on Windows,
+`cp db_settings.example.py db_settings.py` on Ubuntu). Open it and fill in the two lines:
+
+```python
+DB_USER = "postgres"
+DB_PASSWORD = "the-password"
+```
+
+- It stays on your computer: `db_settings.py` is in `.gitignore`, so the password is never committed or pushed.
+  Never write the password into `db_settings.example.py`, which *is* committed. On Ubuntu also run
+  `chmod 600 db_settings.py` so only you can read it (the script does this when it creates the file).
+- Leave `DB_PASSWORD` empty if you prefer to type it: the start script then asks each time. The programs it starts
+  get the password from it, so you never need to export anything.
+- This replaces setting `PGPASSWORD` in the terminal. That still works when `DB_PASSWORD` is empty, but it is
+  easy to get wrong: a variable set without `export`, or only for a single command (`PGPASSWORD=x env`), is gone
+  by the time `subscriber.py` runs and gives `no password supplied`. Check with
+  `python3 -c "import os; print(os.environ.get('PGPASSWORD'))"` in the same terminal if you ever doubt it.
+- `DB_HOST`, `DB_PORT` and `DB_NAME` are in the file too, commented out: the defaults (`localhost`, `5432`, `iot`)
+  are right when PostgreSQL runs on the same computer.
+
 **Then, on both:** nothing else is needed by hand. If the database or the tables are missing, **the start
-script asks whether to create them and does it** (it needs the password above, and uses `schema.sql`). To do it
+script asks whether to create them and does it** (it needs the login above, and uses `schema.sql`). To do it
 yourself instead:
 
 | Windows (from `C:\Program Files\PostgreSQL\18\bin`) | Ubuntu |
@@ -256,9 +278,9 @@ It does these checks, in this order, and tells you in plain words what is wrong 
 4. nothing else holds ports 1883 / 9001, Mosquitto does not listen on this computer only, there is no second
    Mosquitto, the Mosquitto settings have the listeners, and the firewall lets port 1883 in (Windows: the rule
    covers your Wi-Fi's profile; Ubuntu: `ufw` is off or has the rule)
-5. the database password works. The password is taken from `PGPASSWORD` if that is set, otherwise **it asks for
-   the password of the `postgres` user** (3 tries). It is never saved in a file. A missing database or table is
-   created after asking (step 4)
+5. the database login works. It prints which user and where the password comes from (never the password itself).
+   The password is taken from `db_settings.py` (or `PGPASSWORD`); if there is none, **it asks for it** (3 tries,
+   never saved). A missing database or table is created after asking (step 4)
 6. the broker answers on both 1883 and 9001
 
 If nothing is marked **[FAIL]**, it starts `subscriber.py` and `api.py`, waits a few seconds and lists which
@@ -304,8 +326,11 @@ Options (type them after `start.bat` / `.venv/bin/python start.py`):
 | `no inbound firewall rule allows TCP port 1883` (Windows) / `ufw is on and has no rule for TCP port 1883` | add the rule (step 2) |
 | `the firewall rule only covers Private networks, but this Wi-Fi is Public` | set the Wi-Fi network profile to Private (step 2) |
 | `ufw is on, but its rules cannot be read without sudo` | only a notice. Check with `sudo ufw status` that 1883/tcp is allowed |
-| `wrong PostgreSQL password` / `three wrong passwords` | it is the password of the `postgres` user. On Ubuntu a fresh install has none yet: set it (step 4) |
-| `cannot connect to PostgreSQL` | the service is not running, or PostgreSQL uses another port: see `IOT_DB_DSN` below |
+| `wrong PostgreSQL password for user …` / `three wrong passwords` | it says where the refused password came from: fix it there (usually `DB_PASSWORD` in `db_settings.py`). On Ubuntu a fresh `postgres` user has no password yet: set it (step 4) |
+| `no password supplied` (from `subscriber.py` or `api.py`) | they found no password: fill in `DB_PASSWORD` in `db_settings.py`, or start them through the start script |
+| `the IOT_DB_DSN environment variable is set: it replaces the user and host in db_settings.py` | an old `IOT_DB_DSN` is still set in this terminal (maybe from `~/.bashrc` or `setx`). Remove it (`unset IOT_DB_DSN`, Windows: `set IOT_DB_DSN=`) unless you want it |
+| `Cannot read db_settings.py` | a typo in the file (a missing quote, for example); the message names the line |
+| `cannot connect to PostgreSQL` | the service is not running, or PostgreSQL uses another port: see the settings below |
 | `the database "iot" does not exist` / `has no readings table` | answer yes when it offers to create them, or do it by hand (step 4) |
 | `subscriber.py is already running` | fine. To restart it: `--stop`, then start again |
 | `port 8000 is used by something else` | close that program, or set `IOT_API_PORT` to another port |
@@ -314,14 +339,17 @@ Options (type them after `start.bat` / `.venv/bin/python start.py`):
 
 ### Settings
 
-Normally none are needed. To change one, set it before the start script: Windows `set NAME=value` in cmd
-(permanently: `setx NAME "value"`, then a new cmd window); Ubuntu `export NAME=value` in the terminal (permanently:
-put that line in `~/.bashrc`; do not do this for the password, as it would sit in a file).
+The database login lives in `db_settings.py` (step 4). The rest are environment variables and normally not
+needed. To change one, set it before the start script: Windows `set NAME=value` in cmd (permanently:
+`setx NAME "value"`, then a new cmd window); Ubuntu `export NAME=value` in the terminal (permanently: put that
+line in `~/.bashrc`).
 
 | Name | Default | Meaning |
 |---|---|---|
-| `PGPASSWORD` | asked each time | password of the database user |
-| `IOT_DB_DSN` | `host=localhost port=5432 dbname=iot user=postgres` | how to reach the database (another port: `... port=5433 ...`; another user: `... user=name`) |
+| `DB_USER` / `DB_PASSWORD` (in `db_settings.py`) | `postgres` / asked each time | the database login |
+| `DB_HOST`, `DB_PORT`, `DB_NAME` (in `db_settings.py`) | `localhost`, `5432`, `iot` | where the database is |
+| `PGPASSWORD` | not set | the standard PostgreSQL variable; used only when `DB_PASSWORD` is empty |
+| `IOT_DB_DSN` | not set | replaces host, port, database and user completely (`host=localhost port=5433 dbname=iot user=name`). If set by mistake it beats `db_settings.py`, and the start script warns about it |
 | `IOT_SAVE_EVERY_S` | `100` | seconds between two stored readings of one board (or `--every`) |
 | `IOT_KEEP_DAYS` | `7` | readings older than this are deleted when the subscriber starts, then once a day |
 | `IOT_API_PORT` / `IOT_API_HOST` | `8000` / `0.0.0.0` | where `api.py` listens |
@@ -353,8 +381,8 @@ Topics, for anyone building another dashboard: `sensors/<device_id>/data` carrie
 Only needed to see what the script does. First the services: Windows (administrator cmd)
 `net start mosquitto` and `net start postgresql-x64-18`; Ubuntu `sudo systemctl start mosquitto postgresql`.
 Then, in **two** more terminals inside the project folder, each with the virtual environment active
-(Windows `.venv\Scripts\activate`, Ubuntu `source .venv/bin/activate`) and the password set
-(Windows `set PGPASSWORD=<password>`, Ubuntu `export PGPASSWORD=<password>`):
+(Windows `.venv\Scripts\activate`, Ubuntu `source .venv/bin/activate`) and the password filled in in
+`db_settings.py` (without it they stop with `no password supplied`):
 
 ```
 python subscriber.py
@@ -380,6 +408,19 @@ Useful checks:
 Test without hardware (Windows quoting; on Ubuntu use single quotes around the JSON):
 `mosquitto_pub -h localhost -t sensors/test/data -m "{\"temperature\": 24.5, \"humidity\": 50}"`
 
+## Ubuntu on Windows (WSL)
+
+The Ubuntu steps work inside WSL too, with three differences:
+- **Services.** Without systemd, `start.py` falls back to `sudo service mosquitto start` / `sudo service postgresql start`
+  by itself. To get the normal behaviour, switch systemd on: put `[boot]` and `systemd=true` (two lines) into
+  `/etc/wsl.conf`, then run `wsl --shutdown` in Windows and open Ubuntu again.
+- **Reaching the boards.** By default WSL 2 sits behind its own virtual network, so an ESP32 on your Wi-Fi cannot
+  reach port 1883 inside it, and `start.py` would see a virtual address that is not the one the boards must use.
+  Use *mirrored networking*: in `C:\Users\<you>\.wslconfig` put `[wsl2]` and `networkingMode=mirrored`, then
+  `wsl --shutdown`. The Windows firewall must also allow the ports (step 2, Windows part).
+- **Files.** Keep the project inside the Linux home (`~/modern_os`), not under `/mnt/c/...`: it is much faster and
+  avoids line-ending trouble.
+
 ## macOS notes
 
 `start.py` also runs there (`.venv/bin/python start.py`), but it cannot start services or check the firewall:
@@ -387,4 +428,4 @@ Test without hardware (Windows quoting; on Ubuntu use single quotes around the J
   start/stop with `brew services start mosquitto` / `brew services stop mosquitto`.
 - Python: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then
   `IOT_DB_DSN="dbname=iot" .venv/bin/python start.py` (the default database user does not exist on a Homebrew
-  PostgreSQL, so it connects as your own user).
+  PostgreSQL, so it connects as your own user; the start script still asks for a password: press Enter).

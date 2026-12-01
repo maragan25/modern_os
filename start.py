@@ -5,7 +5,7 @@
 
     --check   only look, never start or change anything
     --stop    stop subscriber.py and api.py (the services are left running)
-    -y        answer "yes" to the questions (fix config.h, install packages)
+    -y        answer "yes" to the questions (fix config.h, install packages, create the database)
     --every N store one reading per device every N seconds (default: see subscriber.py; 0 = every reading)
 
 Order: Python packages -> broker IP in esp32_mqtt/config.h -> services (Mosquitto, PostgreSQL)
@@ -43,7 +43,9 @@ MOSQ_CONF = Path(os.environ.get("MOSQUITTO_CONF", r"C:\Program Files\Mosquitto\m
                                 else "/etc/mosquitto/mosquitto.conf"))
 SCHEMA_FILE = ROOT / "schema.sql"
 TMUX_SESSION = "iot"
-DB_DSN = os.environ.get("IOT_DB_DSN", "host=localhost port=5432 dbname=iot user=postgres")
+HAS_SYSTEMD = bool(shutil.which("systemctl")) and Path("/run/systemd/system").is_dir()   # WSL has systemctl even without systemd running
+import dbconfig   # database login: db_settings.py (see dbconfig.py)
+DB_DSN = dbconfig.DSN
 MQTT_PORT, WS_PORT = 1883, 9001
 API_PORT = int(os.environ.get("IOT_API_PORT", 8000))
 SERVICES = [("Mosquitto", r"^mosquitto$"), ("PostgreSQL", r"^postgresql")]
@@ -249,6 +251,12 @@ def service_states():
                          "Select-Object Name, @{n='state';e={$_.Status.ToString()}} | ConvertTo-Json -Compress")
         return {r["Name"]: r["state"] for r in as_list(out) or []}
     states = {}
+    if not HAS_SYSTEMD:   # no systemd (WSL default before systemd is switched on): old init scripts
+        for unit in ("mosquitto", "postgresql"):
+            if Path("/etc/init.d", unit).exists():
+                rc, _ = run(["service", unit, "status"])
+                states[unit] = "Running" if rc == 0 else "stopped"
+        return states
     for unit in ("mosquitto", "postgresql"):
         rc, load = run(["systemctl", "show", "-p", "LoadState", "--value", unit])
         if load.strip() in ("", "not-found"):
@@ -266,7 +274,7 @@ def start_service(name):
             run(["powershell", "-NoProfile", "-Command",
                  f"Start-Process -FilePath net -ArgumentList 'start','{name}' -Verb RunAs -Wait -WindowStyle Hidden"], 90)
     else:
-        cmd = ["systemctl", "start", name]
+        cmd = ["systemctl", "start", name] if HAS_SYSTEMD else ["service", name, "start"]
         if hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
             say("info", f"starting {name} needs sudo: type your password if it asks ...")
             cmd = ["sudo"] + cmd
@@ -280,7 +288,7 @@ def start_service(name):
 
 def check_services(check_only):
     heading("Services")
-    if IS_MAC or (IS_LINUX and not shutil.which("systemctl")):
+    if IS_MAC or (IS_LINUX and not HAS_SYSTEMD and not shutil.which("service")):
         say("info", "service check skipped (no systemd here)",
             "macOS: brew services start mosquitto postgresql" if IS_MAC else "Start Mosquitto and PostgreSQL yourself.")
         return
@@ -306,7 +314,8 @@ def check_services(check_only):
         else:
             say("fail", f"{label} ({name}) did not start",
                 f"Try it by hand in an administrator cmd: net start {name}" if IS_WIN
-                else f"Try: sudo systemctl start {name}   and read why: journalctl -u {name} -n 30")
+                else (f"Try: sudo systemctl start {name}   and read why: journalctl -u {name} -n 30" if HAS_SYSTEMD
+                      else f"Try: sudo service {name} start"))
 
 
 def check_ports():
@@ -446,26 +455,55 @@ def check_firewall():
 
 
 PG_PASSWORD_HINT = ("On Ubuntu a fresh PostgreSQL has no password for the postgres user. Set one:\n"
-                    "  sudo -u postgres psql -c \"ALTER USER postgres PASSWORD 'choose-a-password';\"")
+                    "  sudo -u postgres psql -c \"ALTER USER postgres PASSWORD 'choose-a-password';\"\n"
+                    "and put the same password in db_settings.py (DB_PASSWORD).")
+
+
+def prepare_settings_file(check_only):
+    """First run: db_settings.py does not exist yet, so make it from the example (it is never committed)."""
+    if dbconfig.SETTINGS_FILE.exists() or check_only or not dbconfig.EXAMPLE_FILE.exists():
+        return
+    try:
+        shutil.copyfile(dbconfig.EXAMPLE_FILE, dbconfig.SETTINGS_FILE)
+        if not IS_WIN:
+            dbconfig.SETTINGS_FILE.chmod(0o600)
+        say("info", "created db_settings.py from the example",
+            "Open it to set the database user and password. With an empty password this script asks for it each time.")
+    except OSError as e:
+        say("warn", f"could not create db_settings.py: {e}")
 
 
 def connect_db(assume_yes, check_only):
-    """Returns the password that works (or None). Takes PGPASSWORD if set, otherwise asks.
-    A missing database or table is created (after asking) from schema.sql."""
+    """Returns the password that works (or None). The password comes from db_settings.py or PGPASSWORD
+    (see dbconfig.py), otherwise it is asked. A missing database or table is created (after asking)."""
     heading("Database")
+    prepare_settings_file(check_only)
+    say("info", dbconfig.describe())
+    if os.environ.get("IOT_DB_DSN") and dbconfig.SETTINGS_FILE.exists():
+        say("warn", "the IOT_DB_DSN environment variable is set: it replaces the user and host in db_settings.py",
+            "If that is not what you want: " + ("set IOT_DB_DSN=" if IS_WIN else "unset IOT_DB_DSN"))
     import psycopg
     from psycopg import sql
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
-    dbname = conninfo_to_dict(DB_DSN).get("dbname") or "iot"
-    password = os.environ.get("PGPASSWORD")
+    info = conninfo_to_dict(DB_DSN)
+    dbname = info.get("dbname") or "iot"
+    dbuser = info.get("user") or "postgres"
+    password, asked = dbconfig.PASSWORD, False
     wrong, repairs = 0, 0
     while wrong < 3 and repairs < 3:
         if password is None:
-            password = getpass.getpass("       PostgreSQL password (not shown, not saved): ")
+            try:
+                password = getpass.getpass(f"       Password of PostgreSQL user {dbuser} (not shown, not saved): ")
+            except (EOFError, KeyboardInterrupt):
+                say("fail", "no password to ask for here", "Put it in db_settings.py (DB_PASSWORD) or set PGPASSWORD.")
+                return None
+            asked = True
         try:
             with psycopg.connect(DB_DSN, password=password, connect_timeout=5) as db:
                 n, last = db.execute("SELECT count(*), max(recorded_at) FROM readings").fetchone()
             say("ok", f"database connected, readings table has {n} rows" + (f", newest {last:%Y-%m-%d %H:%M}" if last else ""))
+            if asked:
+                say("info", "to stop being asked: put the password in db_settings.py (DB_PASSWORD)")
             return password
         except psycopg.errors.UndefinedTable:
             if check_only or not SCHEMA_FILE.exists() or not ask("The database has no readings table. Create the tables from schema.sql now?", True, assume_yes):
@@ -483,8 +521,10 @@ def connect_db(assume_yes, check_only):
             msg = str(e).strip()
             if "password authentication failed" in msg or "no password supplied" in msg:
                 wrong += 1
-                say("warn", "wrong PostgreSQL password" + (f" (attempt {wrong} of 3)" if wrong < 3 else ""),
-                    PG_PASSWORD_HINT if (IS_LINUX and wrong == 1) else "")
+                source = dbconfig.PASSWORD_SOURCE if (wrong == 1 and not asked) else None
+                say("warn", f"wrong PostgreSQL password for user {dbuser}" + (f" (attempt {wrong} of 3)" if wrong < 3 else ""),
+                    (f"The one from {source} was refused: fix it there.\n" if source else "")
+                    + (PG_PASSWORD_HINT if (IS_LINUX and wrong == 1 and dbuser == "postgres") else ""))
                 password = None
                 continue
             if f'database "{dbname}" does not exist' in msg:
@@ -497,14 +537,14 @@ def connect_db(assume_yes, check_only):
                         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
                     say("ok", f'database "{dbname}" created')
                 except psycopg.Error as e:
-                    say("fail", f'could not create the database "{dbname}"', "The user in IOT_DB_DSN needs the right to create databases.\n" + str(e).strip())
+                    say("fail", f'could not create the database "{dbname}"', "The user in db_settings.py needs the right to create databases.\n" + str(e).strip())
                     return None
                 repairs += 1
                 continue
             say("fail", "cannot connect to PostgreSQL", msg)
             return None
     say("fail", "three wrong passwords: giving up" if wrong >= 3 else "could not repair the database",
-        PG_PASSWORD_HINT if IS_LINUX and wrong >= 3 else "")
+        PG_PASSWORD_HINT if IS_LINUX and wrong >= 3 and dbuser == "postgres" else "")
     return None
 
 
@@ -614,7 +654,7 @@ def run_child(name, handoff):
             pw = Path(handoff).read_text()
             Path(handoff).unlink()
             if pw:
-                env["PGPASSWORD"] = pw
+                env["IOT_DB_PASSWORD"] = pw   # read by dbconfig.py in the child
         except OSError:
             pass
     print(f"== {script.name}   (Ctrl+C stops it)\n", flush=True)

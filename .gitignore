@@ -13,3 +13,7 @@ __pycache__/
 *~
 *.swp
 *.swo
+db_settings.py
+
+# start.py output on Linux when tmux is not installed
+logs/
