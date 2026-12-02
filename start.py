@@ -9,7 +9,8 @@
     --every N store one reading per device every N seconds (default: see subscriber.py; 0 = every reading)
 
 Order: Python packages -> broker IP in esp32_mqtt/config.h -> services (Mosquitto, PostgreSQL)
--> ports -> Mosquitto settings and firewall -> database password and tables -> broker test
+-> ports -> Mosquitto settings and firewall -> database login and tables (offers to create or rebuild
+them if they are missing or differ from schema.sql) -> broker test
 -> start subscriber.py and api.py (Windows: Windows Terminal tabs; Linux: tmux windows, or log files)
 -> which boards are online.
 
@@ -459,6 +460,102 @@ PG_PASSWORD_HINT = ("On Ubuntu a fresh PostgreSQL has no password for the postgr
                     "and put the same password in db_settings.py (DB_PASSWORD).")
 
 
+# What schema.sql creates. start.py compares the real database with this (types as PostgreSQL prints them).
+EXPECTED_COLUMNS = {
+    "readings": {"id": "bigint", "device_id": "text", "temperature": "real", "humidity": "real",
+                 "heat_index": "real", "recorded_at": "timestamp with time zone"},
+    "devices": {"device_id": "text", "room_id": "text", "updated_at": "timestamp with time zone"},
+}
+
+
+def schema_problems(db):
+    """Compares the tables with schema.sql. Returns (missing, wrong):
+    missing = parts that can simply be added; wrong = parts that differ and need the tables rebuilt.
+    Reads PostgreSQL's catalog, so it also works for a user that has no rights on the tables yet."""
+    missing, wrong = [], []
+    have = {}
+    for table, col, typ, required, has_default in db.execute(
+            "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef "
+            "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname = ANY(%s) "
+            "AND a.attnum > 0 AND NOT a.attisdropped", (list(EXPECTED_COLUMNS),)).fetchall():
+        have.setdefault(table, {})[col] = (typ, required, has_default)
+    for table, cols in EXPECTED_COLUMNS.items():
+        if table not in have:
+            missing.append(f"table {table} does not exist")
+            continue
+        for col, typ in cols.items():
+            if col not in have[table]:
+                wrong.append(f"{table}.{col} is missing")
+            elif have[table][col][0] != typ:
+                wrong.append(f"{table}.{col} has type {have[table][col][0]}, schema.sql says {typ}")
+        for col, (typ, required, has_default) in have[table].items():
+            if col not in cols and required and not has_default:
+                wrong.append(f"{table}.{col} is an extra column that must be filled in: every insert would fail")
+    indexes = {name: definition for name, definition in db.execute(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+        "AND tablename IN ('readings', 'devices')").fetchall()}
+    if "readings" in have and "readings_device_time" not in indexes:
+        missing.append("index readings_device_time does not exist")
+    if "devices" in have and not any("UNIQUE" in d and "(room_id)" in d for d in indexes.values()):
+        wrong.append("devices.room_id is not UNIQUE (two boards could be put in one room)")
+    return missing, wrong
+
+
+def confirm_delete(question):
+    """A question that -y does NOT answer: deleting data always needs a typed y."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(f"       {question} [y/N] (-y does not answer this one) ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def repair_schema(psycopg, password, missing, wrong, check_only, assume_yes):
+    """Offers to fix what schema_problems found. True = something was changed, check again."""
+    schema = SCHEMA_FILE.read_text(encoding="utf-8") if SCHEMA_FILE.exists() else None
+    if wrong:
+        say("fail" if check_only else "warn", "the tables in the database do not match schema.sql",
+            "\n".join("- " + p for p in wrong + missing))
+        if check_only or schema is None:
+            return False
+        counts = []
+        try:
+            with psycopg.connect(DB_DSN, password=password, connect_timeout=5) as db:
+                for table in EXPECTED_COLUMNS:
+                    try:
+                        counts.append(f"{table}: {db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]} rows")
+                    except psycopg.Error:
+                        db.rollback()
+        except psycopg.Error:
+            pass
+        if not confirm_delete("Delete the tables readings and devices (" + (", ".join(counts) or "all stored readings and room assignments")
+                              + ") and create them again from schema.sql?"):
+            say("fail", "nothing was changed", "Answer y to rebuild them, or fix the tables by hand (README step 4).")
+            return False
+        statements = "DROP TABLE IF EXISTS readings, devices CASCADE;\n" + schema
+        done = "tables deleted and created again from schema.sql"
+    else:
+        say("fail" if check_only else "warn", "the database lacks parts of schema.sql", "\n".join("- " + p for p in missing))
+        if check_only or schema is None or not ask("Add them from schema.sql now? (nothing is deleted)", True, assume_yes):
+            if not check_only:
+                say("fail", "the database is incomplete", "Run schema.sql (README step 4).")
+            return False
+        statements, done = schema, "created from schema.sql"
+    try:
+        with psycopg.connect(DB_DSN, password=password, connect_timeout=5) as db:
+            db.execute(statements)
+        say("ok", done)
+        return True
+    except psycopg.errors.InsufficientPrivilege as e:
+        say("fail", "this database user is not allowed to change the tables",
+            "It must own them (or be a superuser). See 'Changing a password or the database user' in the README.\n" + str(e).strip())
+    except psycopg.Error as e:
+        say("fail", "could not change the tables", str(e).strip())
+    return False
+
+
 def prepare_settings_file(check_only):
     """First run: db_settings.py does not exist yet, so make it from the example (it is never committed)."""
     if dbconfig.SETTINGS_FILE.exists() or check_only or not dbconfig.EXAMPLE_FILE.exists():
@@ -500,23 +597,23 @@ def connect_db(assume_yes, check_only):
             asked = True
         try:
             with psycopg.connect(DB_DSN, password=password, connect_timeout=5) as db:
-                n, last = db.execute("SELECT count(*), max(recorded_at) FROM readings").fetchone()
-            say("ok", f"database connected, readings table has {n} rows" + (f", newest {last:%Y-%m-%d %H:%M}" if last else ""))
+                absent, differing = schema_problems(db)
+                n = last = None
+                if not absent and not differing:
+                    n, last = db.execute("SELECT count(*), max(recorded_at) FROM readings").fetchone()
+            if absent or differing:
+                if not repair_schema(psycopg, password, absent, differing, check_only, assume_yes):
+                    return None
+                repairs += 1
+                continue   # look again: the tables must now match
+            say("ok", f"database connected, tables match schema.sql, readings has {n} rows" + (f", newest {last:%Y-%m-%d %H:%M}" if last else ""))
             if asked:
                 say("info", "to stop being asked: put the password in db_settings.py (DB_PASSWORD)")
             return password
-        except psycopg.errors.UndefinedTable:
-            if check_only or not SCHEMA_FILE.exists() or not ask("The database has no readings table. Create the tables from schema.sql now?", True, assume_yes):
-                say("fail", "the database exists but has no readings table", "Create it: psql -U postgres -d iot -f schema.sql  (README step 4)")
-                return None
-            try:
-                with psycopg.connect(DB_DSN, password=password, connect_timeout=5) as db:
-                    db.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
-                say("ok", "tables created from schema.sql")
-            except psycopg.Error as e:
-                say("fail", "could not create the tables", str(e).strip())
-                return None
-            repairs += 1
+        except psycopg.errors.InsufficientPrivilege as e:
+            say("fail", f"user {dbuser} may connect, but is not allowed to use the tables",
+                "Give it rights (or use the owner of the tables): see 'Changing a password or the database user' in the README.\n" + str(e).strip())
+            return None
         except psycopg.OperationalError as e:
             msg = str(e).strip()
             if "password authentication failed" in msg or "no password supplied" in msg:
@@ -524,6 +621,9 @@ def connect_db(assume_yes, check_only):
                 source = dbconfig.PASSWORD_SOURCE if (wrong == 1 and not asked) else None
                 say("warn", f"wrong PostgreSQL password for user {dbuser}" + (f" (attempt {wrong} of 3)" if wrong < 3 else ""),
                     (f"The one from {source} was refused: fix it there.\n" if source else "")
+                    + (f"PostgreSQL gives this same message when the user '{dbuser}' does not exist. Users that exist:  "
+                       + ("sudo -u postgres psql -c \"\\du\"" if IS_LINUX else "psql -U postgres -c \"\\du\"")
+                       + "\nForgot the password? README: 'Changing a password or the database user'.\n" if wrong == 1 else "")
                     + (PG_PASSWORD_HINT if (IS_LINUX and wrong == 1 and dbuser == "postgres") else ""))
                 password = None
                 continue

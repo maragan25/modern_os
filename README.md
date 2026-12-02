@@ -278,9 +278,14 @@ It does these checks, in this order, and tells you in plain words what is wrong 
 4. nothing else holds ports 1883 / 9001, Mosquitto does not listen on this computer only, there is no second
    Mosquitto, the Mosquitto settings have the listeners, and the firewall lets port 1883 in (Windows: the rule
    covers your Wi-Fi's profile; Ubuntu: `ufw` is off or has the rule)
-5. the database login works. It prints which user and where the password comes from (never the password itself).
-   The password is taken from `db_settings.py` (or `PGPASSWORD`); if there is none, **it asks for it** (3 tries,
-   never saved). A missing database or table is created after asking (step 4)
+5. the database login works, and **the tables are the ones `schema.sql` describes**. It prints which user and where
+   the password comes from (never the password itself). The password is taken from `db_settings.py` (or
+   `PGPASSWORD`); if there is none, **it asks for it** (3 tries, never saved). Then it looks at the database:
+   - missing database, table or index: it asks `y/n` and adds them from `schema.sql`; nothing is deleted
+   - tables that exist but **differ** from `schema.sql` (a column missing or of another type, a board allowed in
+     two rooms, …): it lists the differences and offers to **delete both tables and create them again**. That
+     erases every stored reading and room assignment, so `-y` does *not* answer this question: you must type `y`.
+     Answer `n` to keep the data and fix the tables by hand. With `--check` it only reports
 6. the broker answers on both 1883 and 9001
 
 If nothing is marked **[FAIL]**, it starts `subscriber.py` and `api.py`, waits a few seconds and lists which
@@ -326,12 +331,16 @@ Options (type them after `start.bat` / `.venv/bin/python start.py`):
 | `no inbound firewall rule allows TCP port 1883` (Windows) / `ufw is on and has no rule for TCP port 1883` | add the rule (step 2) |
 | `the firewall rule only covers Private networks, but this Wi-Fi is Public` | set the Wi-Fi network profile to Private (step 2) |
 | `ufw is on, but its rules cannot be read without sudo` | only a notice. Check with `sudo ufw status` that 1883/tcp is allowed |
-| `wrong PostgreSQL password for user …` / `three wrong passwords` | it says where the refused password came from: fix it there (usually `DB_PASSWORD` in `db_settings.py`). On Ubuntu a fresh `postgres` user has no password yet: set it (step 4) |
+| `wrong PostgreSQL password for user …` / `three wrong passwords` | it says where the refused password came from: fix it there (usually `DB_PASSWORD` in `db_settings.py`). PostgreSQL gives this same message when the **user does not exist**. List the users with `sudo -u postgres psql -c "\du"` (Windows: `psql -U postgres -c "\du"`). On Ubuntu a fresh `postgres` user has no password yet: set it (step 4). Forgotten password: see below |
 | `no password supplied` (from `subscriber.py` or `api.py`) | they found no password: fill in `DB_PASSWORD` in `db_settings.py`, or start them through the start script |
 | `the IOT_DB_DSN environment variable is set: it replaces the user and host in db_settings.py` | an old `IOT_DB_DSN` is still set in this terminal (maybe from `~/.bashrc` or `setx`). Remove it (`unset IOT_DB_DSN`, Windows: `set IOT_DB_DSN=`) unless you want it |
 | `Cannot read db_settings.py` | a typo in the file (a missing quote, for example); the message names the line |
 | `cannot connect to PostgreSQL` | the service is not running, or PostgreSQL uses another port: see the settings below |
-| `the database "iot" does not exist` / `has no readings table` | answer yes when it offers to create them, or do it by hand (step 4) |
+| `the database "iot" does not exist` | answer yes when it offers to create it, or do it by hand (step 4) |
+| `the database lacks parts of schema.sql` | a table or index is missing. Answer yes: it adds them and deletes nothing |
+| `the tables in the database do not match schema.sql` | it lists what differs (for example `readings.temperature has type text`). Typing `y` deletes both tables and builds them again, which erases the stored readings and room assignments; `n` leaves everything as it is |
+| `user … may connect, but is not allowed to use the tables` | the login works but that user has no rights on the tables: see "Changing a password or the database user" below |
+| `this database user is not allowed to change the tables` | only the owner of the tables (or a superuser) may delete them: same section below |
 | `subscriber.py is already running` | fine. To restart it: `--stop`, then start again |
 | `port 8000 is used by something else` | close that program, or set `IOT_API_PORT` to another port |
 | `no board has sent anything` | no board is powered, not uploaded since `config.h` changed, on the wrong Wi-Fi, or `MQTT_HOST` is wrong. A board that has connected flashes its LED for 3 seconds |
@@ -354,6 +363,73 @@ line in `~/.bashrc`).
 | `IOT_KEEP_DAYS` | `7` | readings older than this are deleted when the subscriber starts, then once a day |
 | `IOT_API_PORT` / `IOT_API_HOST` | `8000` / `0.0.0.0` | where `api.py` listens |
 | `MOSQUITTO_CONF` | Windows: `C:\Program Files\Mosquitto\mosquitto.conf`, Ubuntu: `/etc/mosquitto/mosquitto.conf` | only if Mosquitto's main config is elsewhere (Ubuntu: its `conf.d` folder is read too) |
+
+### Changing a password or the database user
+
+`start.py`, `subscriber.py` and `api.py` log in as `DB_USER` with `DB_PASSWORD` from `db_settings.py` (step 4).
+If `DB_USER = "rasit"`, the start script asks for **rasit's** password (when `DB_PASSWORD` is empty). Two things have
+to be true: that PostgreSQL user exists, and its password is the one you give. Two separate things hold a password:
+PostgreSQL itself, and `db_settings.py`. When you change one, change the other to match.
+
+**See which users exist** (the `Role name` column):
+
+| Ubuntu / WSL | Windows (in `C:\Program Files\PostgreSQL\18\bin`) |
+|---|---|
+| `sudo -u postgres psql -c "\du"` | `psql -U postgres -c "\du"` |
+
+**I don't know the password, or I want a new one.**
+
+*Ubuntu / WSL.* You do not need the old password: `sudo` lets you in as the database owner. Open a shell and use
+`\password`, which asks twice and keeps the password out of your command history:
+
+```
+sudo -u postgres psql
+postgres=# \password postgres        <- or \password rasit, for any user in the \du list
+Enter new password for user "postgres":
+postgres=# \q
+```
+
+Then put the same password in `db_settings.py` (`DB_PASSWORD`), or leave it empty and type it when `start.py` asks.
+
+*Windows, you know the `postgres` password.* `psql -U postgres`, then `\password postgres` (or another user).
+
+*Windows, you forgot the `postgres` password.* Let yourself in without one for a moment:
+1. In an administrator Notepad open `pg_hba.conf` in the data folder (`C:\Program Files\PostgreSQL\18\data`, or
+   `C:\pgdata` if you created the folder by hand in step 4).
+2. On the lines for `127.0.0.1/32` and `::1/128`, change the last word `scram-sha-256` to `trust`. Save.
+3. Administrator cmd: `net stop postgresql-x64-18`, then `net start postgresql-x64-18`.
+4. `psql -U postgres`, then `\password postgres`, then `\q`.
+5. Change `trust` back to `scram-sha-256`, save, and restart the service again. (Left on `trust`, anyone on
+   this computer could log in without a password.)
+
+**A user of your own, such as `rasit`, that can run this project.** It needs a password and the right to change
+the tables. On Ubuntu / WSL:
+
+```
+sudo -u postgres psql
+postgres=# CREATE ROLE rasit LOGIN;
+postgres=# \password rasit
+postgres=# \q
+```
+
+If the database does not exist yet, make `rasit` its owner and let `start.py` fill it:
+
+```
+sudo -u postgres createdb -O rasit iot
+```
+
+If the database already exists (made by `postgres`), hand it over, tables included:
+
+```
+sudo -u postgres psql -d iot -c "ALTER DATABASE iot OWNER TO rasit"
+sudo -u postgres psql -d iot -c "ALTER TABLE readings OWNER TO rasit"
+sudo -u postgres psql -d iot -c "ALTER TABLE devices OWNER TO rasit"
+sudo -u postgres psql -d iot -c "GRANT ALL ON SCHEMA public TO rasit"
+```
+
+Then set `DB_USER = "rasit"` in `db_settings.py`. (Skip the two `ALTER TABLE` lines if a table does not exist yet:
+`start.py` creates it, as `rasit`, on the next run.) If you put a password into a command such as
+`CREATE ROLE rasit LOGIN PASSWORD '…'`, it stays in your shell history and in PostgreSQL's logs; `\password` does not.
 
 ## The dashboard
 
