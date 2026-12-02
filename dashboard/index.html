@@ -262,13 +262,14 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
 .room-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; padding-top: 8px; }
 .room-head h2 { font-family: var(--font-num); font-weight: 400; font-size: 36px; line-height: 1; margin: 0; }
 .room-head .eyebrow code { font-family: ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0; }
-.room-board { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--body); }
+.room-board { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--body); }
 .room-board code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--ink); user-select: all; overflow-wrap: anywhere; }
 .copy-btn { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 6px;
   border: 1px solid var(--border); background: var(--card); color: var(--body); }
 .copy-btn:hover { color: var(--ink); background: var(--chip); }
 .copy-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .copy-btn .done { display: none; }
+.room-board .board-btns { display: inline-flex; gap: 6px; margin-left: 6px; }
 .copy-btn.copied { color: var(--ok); }
 .copy-btn.copied .todo { display: none; }
 .copy-btn.copied .done { display: inline; }
@@ -373,6 +374,10 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
             <svg class="todo" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>
             <svg class="done" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>
           </button>
+          <span class="board-btns">
+            <button type="button" class="small-btn" id="room-board-move" data-act="move">Move to another room</button>
+            <button type="button" class="small-btn" id="room-board-remove" data-act="remove">Take out of room</button>
+          </span>
         </p>
       </div>
       <span class="pill" id="live-pill" data-s="live"><span class="dot"></span><span id="live-text"><b>Live</b> · updated just now</span></span>
@@ -625,6 +630,10 @@ function startPlacing(device) {
   state.placing = state.placing === device ? null : device;
   showNote(null);
   render();
+  const plan = document.querySelector(".building");
+  if (state.placing && plan.getBoundingClientRect().top < 0) {   // started below the plan (room heading): scroll up to it
+    plan.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  }
 }
 // A click on a room (plan or list) while a board is being placed.
 function placeInto(roomId) {
@@ -1141,6 +1150,7 @@ function render() {
   $("room-name").textContent = room.name;
   $("room-board").hidden = !room.device;   // the board placed in this room, with a copy button
   if (room.device && $("room-board-id").textContent !== room.device) $("room-board-id").textContent = room.device;
+  $("room-board-move").disabled = $("room-board-remove").disabled = !!(state.saving || state.placing);
 
   const pts = readings();
   if (!pts.length) return renderWaiting(room);
@@ -1327,7 +1337,7 @@ function renderPlaceBar() {
       (free ? "" : ` No free room on the ${FLOOR[state.floor].name.toLowerCase()}, try another floor.`);
 }
 
-// Buttons under the selected room's facts (kept out of #facts, which is rebuilt on every reading).
+// "Put ... here" buttons under an empty room's facts (kept out of #facts, which is rebuilt on every reading).
 function renderBoardActions() {
   const room = sel(), waiting = Object.keys(NEW).sort();
   const key = `${room.id}|${room.device}|${waiting}|${state.placing}|${state.saving}`;
@@ -1335,9 +1345,8 @@ function renderBoardActions() {
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   const dis = state.saving || state.placing ? " disabled" : "";
-  box.innerHTML = room.device
-    ? `<button type="button" class="small-btn" data-act="move" data-device="${esc(room.device)}"${dis}>Move to another room</button>` +
-      `<button type="button" class="small-btn" data-act="remove" data-device="${esc(room.device)}"${dis}>Take out of room</button>`
+  // a room with a board: Move / Take out are under the room heading (#room-board), not here
+  box.innerHTML = room.device ? ""
     : waiting.length
       ? `<span class="label">Put a new board in ${room.name}:</span>` + waiting.map((d) =>
           `<button type="button" class="small-btn primary" data-act="put" data-device="${esc(d)}"${dis}>Put <code>${esc(d)}</code> here</button>`).join("")
@@ -1802,6 +1811,10 @@ function bindStage() {
     else if (b.dataset.act === "put") assign(device, state.room);
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.placing) startPlacing(null); });
+
+  // Move / Take out, next to the board id under the room heading
+  $("room-board-move").addEventListener("click", () => startPlacing(sel().device));
+  $("room-board-remove").addEventListener("click", () => assign(sel().device, null));
 
   // Copy the board id under the room heading (for config.h, the serial monitor, ...)
   $("room-board-copy").addEventListener("click", async (e) => {
