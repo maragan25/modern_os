@@ -262,6 +262,16 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
 .room-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; padding-top: 8px; }
 .room-head h2 { font-family: var(--font-num); font-weight: 400; font-size: 36px; line-height: 1; margin: 0; }
 .room-head .eyebrow code { font-family: ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0; }
+.room-board { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; font-size: 13px; color: var(--body); }
+.room-board code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--ink); user-select: all; overflow-wrap: anywhere; }
+.copy-btn { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--card); color: var(--body); }
+.copy-btn:hover { color: var(--ink); background: var(--chip); }
+.copy-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.copy-btn .done { display: none; }
+.copy-btn.copied { color: var(--ok); }
+.copy-btn.copied .todo { display: none; }
+.copy-btn.copied .done { display: inline; }
 
 @media (max-width: 960px) {
   .summary { grid-template-columns: 1fr 1fr; }
@@ -357,6 +367,13 @@ dl.facts code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-siz
       <div>
         <p class="eyebrow" id="room-eyebrow">Room</p>
         <h2 id="room-name">–</h2>
+        <p class="room-board" id="room-board" hidden>
+          <span>Board</span> <code id="room-board-id"></code>
+          <button type="button" class="copy-btn" id="room-board-copy" aria-label="Copy board id" title="Copy board id">
+            <svg class="todo" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>
+            <svg class="done" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>
+          </button>
+        </p>
       </div>
       <span class="pill" id="live-pill" data-s="live"><span class="dot"></span><span id="live-text"><b>Live</b> · updated just now</span></span>
     </div>
@@ -1122,6 +1139,8 @@ function render() {
   renderBoardActions();
   $("room-eyebrow").innerHTML = FLOOR[room.floor].name + (room.name === room.id ? "" : ` · Room <code>${room.id}</code>`);
   $("room-name").textContent = room.name;
+  $("room-board").hidden = !room.device;   // the board placed in this room, with a copy button
+  if (room.device && $("room-board-id").textContent !== room.device) $("room-board-id").textContent = room.device;
 
   const pts = readings();
   if (!pts.length) return renderWaiting(room);
@@ -1783,6 +1802,18 @@ function bindStage() {
     else if (b.dataset.act === "put") assign(device, state.room);
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.placing) startPlacing(null); });
+
+  // Copy the board id under the room heading (for config.h, the serial monitor, ...)
+  $("room-board-copy").addEventListener("click", async (e) => {
+    const btn = e.currentTarget, id = $("room-board-id").textContent;
+    try {
+      await navigator.clipboard.writeText(id);
+      btn.classList.add("copied"); btn.setAttribute("aria-label", "Copied");
+      setTimeout(() => { btn.classList.remove("copied"); btn.setAttribute("aria-label", "Copy board id"); }, 1500);
+    } catch {   // clipboard not allowed (e.g. plain http from another device): select the text instead
+      getSelection().selectAllChildren($("room-board-id"));
+    }
+  });
 
   new IntersectionObserver(([en]) => { view.visible = en.isIntersecting; }).observe(stage);
   readPalette();
