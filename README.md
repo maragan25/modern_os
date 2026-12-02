@@ -505,3 +505,35 @@ The Ubuntu steps work inside WSL too, with three differences:
 - Python: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then
   `IOT_DB_DSN="dbname=iot" .venv/bin/python start.py` (the default database user does not exist on a Homebrew
   PostgreSQL, so it connects as your own user; the start script still asks for a password: press Enter).
+
+## Removing an old board from the database
+
+A board that was renamed, replaced or only used for a test stays in the dashboard until it is removed in **three**
+places: the `devices` table (its room), the `readings` table (its history), and Mosquitto (it remembers each board's
+last `online`/`offline` message). Replace `OLD-ID` with the id exactly as listed.
+
+First look at what exists (Ubuntu / WSL):
+
+```
+sudo -u postgres psql -d iot -c "SELECT device_id, count(*) AS readings, max(recorded_at) AS last_seen FROM readings GROUP BY device_id ORDER BY 1;"
+sudo -u postgres psql -d iot -c "SELECT * FROM devices;"
+```
+
+Then delete it. **This is permanent and erases the board's stored readings:**
+
+```
+sudo -u postgres psql -d iot -c "DELETE FROM devices  WHERE device_id = 'OLD-ID';"
+sudo -u postgres psql -d iot -c "DELETE FROM readings WHERE device_id = 'OLD-ID';"
+
+mosquitto_pub -h localhost -t "sensors/OLD-ID/status" -r -n
+```
+
+The last line publishes an empty retained message, which deletes the one Mosquitto kept. Refresh the dashboard
+(Ctrl+F5). If the id comes back, a board with that id is still switched on and publishing: unplug it, or upload it
+again with another `DEVICE_ID` (step 5).
+
+- To keep the history and only free the room, replace the two `DELETE` lines with
+  `sudo -u postgres psql -d iot -c "UPDATE devices SET room_id = NULL WHERE device_id = 'OLD-ID';"`.
+- Several boards at once: `WHERE device_id IN ('id-1', 'id-2')`.
+- Windows: use `psql -U postgres -d iot -c "..."` from `C:\Program Files\PostgreSQL\18\bin` (it asks for the
+  password), and `mosquitto_pub` from `C:\Program Files\Mosquitto`, with the same SQL and topic.
