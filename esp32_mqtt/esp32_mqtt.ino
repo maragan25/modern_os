@@ -1,3 +1,6 @@
+// Erin Su Öz 230504010
+// Ömer Altan Ünal 230504052
+
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <DHT.h>

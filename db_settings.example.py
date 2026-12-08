@@ -1,3 +1,6 @@
+# Erin Su Öz 230504010
+# Ömer Altan Ünal 230504052
+
 # Database login for subscriber.py, api.py and start.py.
 #
 # Copy this file to db_settings.py and fill it in:

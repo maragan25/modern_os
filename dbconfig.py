@@ -1,3 +1,6 @@
+# Erin Su Öz 230504010
+# Ömer Altan Ünal 230504052
+
 """Where the database login comes from: one place for subscriber.py, api.py and start.py.
 
 Put the login in db_settings.py (copy db_settings.example.py to db_settings.py; that file stays on your

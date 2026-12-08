@@ -1,3 +1,6 @@
+# Erin Su Öz 230504010
+# Ömer Altan Ünal 230504052
+
 """MQTT -> PostgreSQL bridge.
 
 Subscribes to sensors/<device_id>/data and stores one reading per device every

@@ -1,6 +1,6 @@
 {
   "title": "ESP32 + DHT11 temperature and humidity sensor",
-  "author": "Erin Su Öz, Ömer Altan Ünal",
+  "author": "Erin Su Öz 230504010, Ömer Altan Ünal 230504052",
   "parts": [
     {
       "id": "esp32",

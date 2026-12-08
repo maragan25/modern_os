@@ -1,3 +1,6 @@
+# Erin Su Öz 230504010
+# Ömer Altan Ünal 230504052
+
 """Starts the whole project and checks that it can work.
 
     start.bat                   (Windows: uses the project's .venv)

@@ -1,3 +1,6 @@
+-- Erin Su Öz 230504010
+-- Ömer Altan Ünal 230504052
+
 -- Table for sensor readings. Run once, against the "iot" database:
 --   psql -U postgres -d iot -f schema.sql
 -- Safe to run again: nothing is created twice.

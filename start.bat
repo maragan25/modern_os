@@ -1,4 +1,6 @@
 @echo off
+rem Erin Su Öz 230504010
+rem Ömer Altan Ünal 230504052
 rem Starts and checks the whole project (see README, section 8).
 rem   start.bat           check everything, then start subscriber.py and api.py
 rem   start.bat --check   only look, change nothing

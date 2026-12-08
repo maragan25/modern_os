@@ -1,5 +1,8 @@
 # ESP32 Temperature & Humidity – MQTT + Database + Dashboard
 
+Erin Su Öz 230504010  
+Ömer Altan Ünal 230504052
+
 ```
                                   ┌─ (WebSockets, port 9001) ──► dashboard  (live values)
 ESP32 + DHT11 ──MQTT (port 1883)──► Mosquitto ─┤
