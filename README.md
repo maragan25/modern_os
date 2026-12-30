@@ -558,3 +558,12 @@ python eval/measure.py api --requests 200    # api.py response times
 - To measure offline detection, unplug one board during the live run and plug it back in.
 - CPU and memory of subscriber.py and api.py are recorded only if `pip install psutil` was done.
 - Results are saved to `eval/results/` (not committed).
+
+`eval/race.py` is different: it **writes** to the database. It tests that several simultaneous requests for
+the same room end with exactly one winner (the UNIQUE constraint on `devices.room_id`, see the report, section IV-D).
+It creates boards `race-test-N` in a room `TEST-RACE` that is not on the floor plan and deletes them again at the end.
+api.py must be running:
+
+```
+python eval/race.py                  # about a minute: 100 rounds with 2 and with 8 clients
+```
