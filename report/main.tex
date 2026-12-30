@@ -31,17 +31,17 @@
 \author{
 \IEEEauthorblockN{Erin Su Öz}
 \IEEEauthorblockA{Student No.\ 230504010\\
-Department of Software Engineering, \.Istanbul Atlas University\\Istanbul, T\"urkiye}
+Department of Software Engineering\\\.Istanbul Atlas University\\Istanbul, T\"urkiye}
 \and
 \IEEEauthorblockN{Ömer Altan Ünal}
 \IEEEauthorblockA{Student No.\ 230504052\\
-Department of Software Engineering, \.Istanbul Atlas University\\Istanbul, T\"urkiye}
+Department of Software Engineering\\\.Istanbul Atlas University\\Istanbul, T\"urkiye}
 }
 
 \maketitle
 
 \begin{abstract}
-Many rooms on a shared university floor have no way of showing whether they are too warm, too cold or too humid, and nobody notices until people complain. We present a low-cost monitoring system that places an ESP32 microcontroller with a DHT11 sensor in each room. The boards publish a reading every 5\,s over MQTT to a Mosquitto broker. A subscriber process stores the readings in PostgreSQL, keeping one row per board every 100\,s and deleting rows older than seven days. A small HTTP API and a browser dashboard show live values on a 3D plan of the floor. Boards that join the network are listed automatically and are assigned to rooms from the dashboard. We discuss the design from an operating-systems point of view: tasks on FreeRTOS, the broker as an inter-process message queue, threads and connections in the server processes, database constraints used as mutual exclusion, and storage management through downsampling and retention. Measurements on the deployed system show a delivery ratio of \TODO{xx.x}\,\%, a median save round trip of \TODO{x.x}\,ms, offline detection within \TODO{x.x}\,s and a database growth of \TODO{x.xx}\,MB per board per week.
+Many rooms on a shared university floor have no way of showing whether they are too warm, too cold or too humid, and nobody notices until people complain. We present a low-cost monitoring system that places an ESP32 microcontroller with a DHT11 sensor in each room. The boards publish a reading every 5\,s over MQTT to a Mosquitto broker. A subscriber process stores the readings in PostgreSQL, keeping one row per board every 100\,s and deleting rows older than seven days. A small HTTP API and a browser dashboard show live values on a 3D plan of the floor. Boards that join the network are listed automatically and are assigned to rooms from the dashboard. We discuss the design from an operating-systems point of view: tasks on FreeRTOS, the broker as an inter-process message queue, threads and connections in the server processes, database constraints used as mutual exclusion, and storage management through downsampling and retention. Measurements on the deployed system show a delivery ratio of 100.0\,\%, a median save round trip of 31.7\,ms, a median offline detection time of about 7.6\,s and a database growth of 0.79\,MB per board per week.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -114,7 +114,7 @@ Fig.~\ref{fig:arch} shows the architecture. All server components run on one PC 
 
 \subsection{Sensor nodes}
 Each node is an ESP32 development board with a DHT11 sensor~\cite{dht11}. The firmware is an Arduino sketch that uses the PubSubClient MQTT library~\cite{pubsubclient}. Every 5\,s it reads the sensor, computes the heat index and publishes a JSON message such as
-\begin{center}\code{\{"temperature":23.0, "humidity":45.0,}\\\code{"heat\_index":22.8\}}\end{center} The board identifies itself as \code{esp32-xxxxxx}, built from the last three bytes of its MAC address. No per-board configuration is needed, so the same binary can be flashed to every board. An optional fixed name can be set in a configuration header, together with the Wi-Fi credentials and the broker address. In our deployment each board carries the code of its room as its name (for example \code{A07-27}).
+\begin{center}\code{\{"temperature":23.0, "humidity":45.0,}\\\code{"heat\_index":22.8\}}\end{center} The board identifies itself as \code{esp32-xxxxxx}, built from the last three bytes of its MAC address. No per-board configuration is needed, so the same binary can be flashed to every board. An optional fixed name can be set in a configuration header, together with the Wi-Fi credentials and the broker address. In our deployment each board has a fixed name that is set when it is flashed (here \code{A07-02C} and \code{A07-27}) and is then placed in a room from the dashboard.
 
 \subsection{Topics}
 Table~\ref{tab:topics} lists the topics. Each board has its own topic subtree, so a consumer can follow every board with the wildcard \code{sensors/+/data}, or a single board by its id.
@@ -184,22 +184,22 @@ The firmware has about 300 lines of code, \code{subscriber.py} about 150, \code{
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.85\textwidth]{figures/fig-floorplan.png}
-\caption{Dashboard: 3D plan of floor 7A with the room list and one new board waiting to be placed. \TODO{Screenshot taken with simulated boards; replace with one from the deployment.}}
+\caption{Dashboard: 3D plan of floor 7A with the room list. Two of the 24 rooms (02A and 27) have a sensor and are green because they are comfortable; the list on the right is scrolled to room A07-27.}
 \label{fig:floor}
 \end{figure*}
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
-\includegraphics[width=\columnwidth]{figures/fig-room.png}
-\caption{Room view with the assigned board, current values and the 24-hour history from the database. \TODO{Replace with a screenshot from the deployment.}}
+\includegraphics[width=0.8\textwidth]{figures/fig-room.png}
+\caption{Room view of A07-27 with its board (A07-02C), the current values with their trend, and the 24-hour history from the database. The comfort ranges are shaded. The system had been running for about four hours.}
 \label{fig:room}
-\end{figure}
+\end{figure*}
 
 % ---------------------------------------------------------------------------------------------
 \section{Evaluation}\label{sec:eval}
 
 \subsection{Setup and method}
-We deployed two boards (ESP32 DevKit V1 and \TODO{model of the second board}) in rooms A07-02C and A07-27 for \TODO{duration}. The server ran on \TODO{CPU, RAM, operating system} with Mosquitto \TODO{version} and PostgreSQL \TODO{version}, connected to the boards over \TODO{Wi-Fi network}.
+We deployed two boards for 60 minutes: an ESP32 DevKit V1 (board A07-02C) and an ESP-WROOM-32 board marked NodeMCU (board A07-27), each placed in a room of floor 7A. The server ran on a laptop with an AMD Ryzen 7 7735HS processor and 8\,GB of RAM under Windows, with Mosquitto 2.1.2 and PostgreSQL 18.6. The boards were connected to it over the local Wi-Fi network.
 
 All measurements were taken with \code{eval/measure.py}, which is included in the repository. The tool only observes: it subscribes to the broker and reads from the database, but never writes to either. The boards' clocks are not synchronised with the PC, so the delay from a board to the broker cannot be measured directly. Every time in this section is therefore measured on the PC, from message arrival times. The tool has three modes:
 \begin{itemize}
@@ -213,24 +213,24 @@ For each board, the delivery ratio is the number of readings received while the 
 
 \begin{table}[t]
 \centering
-\caption{Readings received during a \TODO{60}-minute live run}
+\caption{Readings received during a 60-minute live run}
 \label{tab:delivery}
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
 Board & Readings & Median interval & Gaps & Delivery \\
 \midrule
-\code{A07-02C} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
-\code{A07-27} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
+\code{A07-02C} & 628 & 5.00\,s & 4 & 100.0\,\% \\
+\code{A07-27} & 642 & 5.00\,s & 4 & 100.0\,\% \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\TODO{One or two sentences interpreting the result: for example, whether gaps happened and whether they matched Wi-Fi reconnects seen on the serial console.}
+No reading was lost while a board was online: the intervals between consecutive readings lay between 3.5\,s and 6.5\,s, with a median of 5.00\,s and a 95th percentile of 5.01\,s. Each board has four gaps. They are the four times it was unplugged during the run; the longest were 197\,s (A07-02C) and 121\,s (A07-27).
 
 Readings are published with QoS~0, so a message that is lost on the way is not repeated. On a local network with good signal strength, losses are rare and have little effect, because the next reading follows 5\,s later. QoS~1 would add an acknowledgement for every message, and the PubSubClient library does not support it for publishing.
 
 \subsection{Latency}
-The \emph{save round trip} is the time from the arrival of a reading at the broker to the arrival of the matching \code{saved} message. It covers the delivery to the subscriber, JSON parsing, the database insert and the publication of the confirmation. The \emph{offline detection time} is the time from the last reading of a board to the \code{offline} will. We measured it by unplugging a board during the live run, \TODO{k} times. The broker's timer starts at the last packet it received from the board, which is normally the last reading, so the expected value is the keep-alive timeout of 7.5\,s plus a small delay until the broker notices it.
+The \emph{save round trip} is the time from the arrival of a reading at the broker to the arrival of the matching \code{saved} message. It covers the delivery to the subscriber, JSON parsing, the database insert and the publication of the confirmation. The \emph{offline detection time} is the time from the last reading of a board to the \code{offline} will. We measured it by unplugging the boards during the live run, four times each. The broker's timer starts at the last packet it received from the board, which is normally the last reading, so the expected value is the keep-alive timeout of 7.5\,s plus a small delay until the broker notices it.
 
 \begin{table}[t]
 \centering
@@ -240,53 +240,53 @@ The \emph{save round trip} is the time from the arrival of a reading at the brok
 \toprule
 Measure & $n$ & Median & p95 & Max \\
 \midrule
-Save round trip (ms)         & \TODO{} & \TODO{} & \TODO{} & \TODO{} \\
-Offline detection (s)        & \TODO{} & \TODO{} & \TODO{} & \TODO{} \\
+Save round trip (ms)         & 1270 & 31.7 & 34.0 & 217.4 \\
+Offline detection (s)        & 8 & $\approx$7.6 & -- & $\le$8.9 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\TODO{Interpretation of Table~\ref{tab:latency}: the round trip is dominated by the database insert; detection agrees (or not) with the 7.5\,s keep-alive timeout.}
+The median save round trip of 31.7\,ms and the 95th percentile of 34.0\,ms are close together. The maximum of 217\,ms is about seven times the median but still small compared with the 5\,s reading interval, so a reading is stored and confirmed to the board long before the next one is sent. A board that was unplugged was reported offline after a median of about 7.6\,s ($n=8$), which is the 7.5\,s keep-alive timeout plus a few tenths of a second. All eight values lay between 7.3\,s and 8.9\,s; on A07-27 the four values lay between 7.3\,s and 8.1\,s. The tool keeps only summary statistics of these values, so the median is known to within 0.1\,s, the maximum only as an upper bound, and no 95th percentile is given. One further offline message is not counted in the table. After one board had been plugged back in, it connected, lost the link again at once (probably a loose contact while plugging in), and the broker published its Last Will 7\,s later. The board had sent no reading in between, so the tool measured 194.8\,s from the last reading before the outage, which is not a detection time.
 
 \subsection{Storage}
-Table~\ref{tab:storage} shows the number of rows that one board produces in the seven-day retention window at different save intervals, and the resulting size. The size per row includes the table and both indexes. Its measured value was \TODO{xxx}\,bytes. The row counts follow directly from the interval. The 100\,s interval used in the system keeps a week of history for one board in under \TODO{1}\,MB, so even a fully equipped floor of 24 boards needs about \TODO{xx}\,MB.
+Table~\ref{tab:storage} shows the number of rows that one board produces in the seven-day retention window at different save intervals, and the resulting size. The size per row includes the table and both indexes. Its value was 137\,bytes. The tool estimates it from the stored rows and their indexes, because the table held only 2028 rows when it was measured, and at that size PostgreSQL's fixed page overhead makes the table size divided by the number of rows (226\,bytes) too high. The row counts follow directly from the interval. The 100\,s interval used in the system keeps a week of history for one board in under 1\,MB, so even a fully equipped floor of 24 boards needs about 19\,MB.
 
 \begin{table}[t]
 \centering
-\caption{Storage per board for seven days of retention}
+\caption{Storage per board for seven days of retention (1\,MB $=2^{20}$ bytes)}
 \label{tab:storage}
 \begin{tabular}{@{}rrrr@{}}
 \toprule
 Save interval & Rows/day & Rows/week & Size/week \\
 \midrule
-5\,s (every reading) & 17\,280 & 120\,960 & \TODO{}\,MB \\
-30\,s                & 2\,880  & 20\,160  & \TODO{}\,MB \\
-\textbf{100\,s (used)} & \textbf{864} & \textbf{6\,048} & \TODO{}\,MB \\
-900\,s               & 96      & 672      & \TODO{}\,MB \\
+5\,s (every reading) & 17\,280 & 120\,960 & 15.84\,MB \\
+30\,s                & 2\,880  & 20\,160  & 2.64\,MB \\
+\textbf{100\,s (used)} & \textbf{864} & \textbf{6\,048} & \textbf{0.79}\,MB \\
+900\,s               & 96      & 672      & 0.09\,MB \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \subsection{API performance and resource use}
-Table~\ref{tab:api} gives the response times of the API endpoints, measured from the PC itself over \TODO{200} requests each. The 7-day history aggregates the largest number of rows, but it still \TODO{stays below x\,ms} thanks to the index on board and time.
+Table~\ref{tab:api} gives the response times of the API endpoints, measured from the PC itself over 200 requests each. We used the address 127.0.0.1, because with the name \code{localhost} every request took about 2.1\,s on this Windows computer, a delay in setting up the connection and not in the API. The four medians lie between 45 and 53\,ms and the 95th percentiles are close to 150\,ms. They do not depend on the amount of data returned: the response of \code{/api/devices} has 180 bytes and that of the one-hour history 9150 bytes. The time therefore comes mainly from the fixed work of a request, most likely the new database connection that each request opens. The database held less than five hours of data (about 2000 rows) during the test, so the 24-hour and 7-day requests read the same rows, and the test does not show the cost of a full week.
 
 \begin{table}[t]
 \centering
-\caption{API response times over \TODO{200} requests}
+\caption{API response times over 200 requests each}
 \label{tab:api}
 \begin{tabular}{@{}lrrr@{}}
 \toprule
 Endpoint & Median (ms) & p95 (ms) & Max (ms) \\
 \midrule
-\code{/api/devices}           & \TODO{} & \TODO{} & \TODO{} \\
-\code{/api/history} (1\,h)    & \TODO{} & \TODO{} & \TODO{} \\
-\code{/api/history} (24\,h)   & \TODO{} & \TODO{} & \TODO{} \\
-\code{/api/history} (7\,d)    & \TODO{} & \TODO{} & \TODO{} \\
+\code{/api/devices}           & 52.6 & 153.0 & 177.2 \\
+\code{/api/history} (1\,h)    & 48.5 & 143.8 & 166.2 \\
+\code{/api/history} (24\,h)   & 45.5 & 145.0 & 169.6 \\
+\code{/api/history} (7\,d)    & 46.5 & 148.1 & 166.8 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-During the live run, \code{subscriber.py} used on average \TODO{x.x}\,\% of one CPU core and \TODO{xx}\,MB of memory, and \code{api.py} used \TODO{x.x}\,\% and \TODO{xx}\,MB. \TODO{Remove this paragraph if psutil was not installed during the run.}
+During the live run, \code{subscriber.py} used on average less than 0.1\,\% of one CPU core (at most 0.3\,\%) and about 10\,MB of memory, and \code{api.py} used less than 0.1\,\% and about 10\,MB. The memory figure is the resident set size reported by Windows, which can be lower than the total memory a process has reserved when the process is idle.
 
 % ---------------------------------------------------------------------------------------------
 \section{Limitations and Future Work}
@@ -306,7 +306,7 @@ Future work also includes alerts (for example, a notification when a room stays 
 % ---------------------------------------------------------------------------------------------
 \section{Conclusion}
 
-We built a complete, low-cost room-climate monitoring system from commodity parts: ESP32 boards with DHT11 sensors, the Mosquitto broker, PostgreSQL and a browser dashboard. Publish/subscribe messaging decouples the parts, so boards, the storage service and dashboards can join, leave and restart independently. The broker's Last Will provides failure detection with little extra code. Downsampling and retention keep the database small and bounded. The system also illustrates several operating-system concepts. The firmware runs as a task under a preemptive kernel and must yield. The broker serves as a message-passing IPC mechanism. The server processes give each thread its own database connection. A database constraint provides mutual exclusion in place of a race-prone check-then-write. Storage is managed through a retention policy. The evaluation shows \TODO{one-sentence summary of the measured results}.
+We built a complete, low-cost room-climate monitoring system from commodity parts: ESP32 boards with DHT11 sensors, the Mosquitto broker, PostgreSQL and a browser dashboard. Publish/subscribe messaging decouples the parts, so boards, the storage service and dashboards can join, leave and restart independently. The broker's Last Will provides failure detection with little extra code. Downsampling and retention keep the database small and bounded. The system also illustrates several operating-system concepts. The firmware runs as a task under a preemptive kernel and must yield. The broker serves as a message-passing IPC mechanism. The server processes give each thread its own database connection. A database constraint provides mutual exclusion in place of a race-prone check-then-write. Storage is managed through a retention policy. The evaluation shows that no reading was lost while the boards were online, that a reading is saved and confirmed to the board in about 32\,ms, that an unplugged board is detected after a median of about 7.6\,s, and that a week of history for one board takes under 1\,MB.
 
 % ---------------------------------------------------------------------------------------------
 \bibliographystyle{IEEEtran}
