@@ -51,7 +51,7 @@ Internet of Things, MQTT, publish/subscribe, ESP32, FreeRTOS, PostgreSQL, indoor
 % ---------------------------------------------------------------------------------------------
 \section{Introduction}
 
-Indoor temperature and humidity affect comfort and concentration. They also affect energy use: a room that is heated too much wastes energy, and a room that is too humid invites mould. On floor 7A of our faculty building, 24 rooms (offices, labs and meeting rooms) share one heating system. None of them shows its current climate, and none keeps a history that could explain a recurring problem.
+Indoor temperature and humidity affect comfort and concentration. They also affect energy use: a room that is heated too much wastes energy, and a room that is too humid invites mould. Floor 7A of our faculty building has 24 rooms (offices, labs and meeting rooms), and each room has its own heating control. Yet there is no shared view of how warm or humid the rooms are, and no history that could explain a recurring problem or show whether a change of setting helped.
 
 Commercial building-management systems solve this, but they are expensive and closed. Microcontrollers such as the ESP32~\cite{espressif_esp32} make a per-room sensor node cost only a few euros. The difficult part is the software around the nodes. Readings from many boards must be collected reliably. A board that stops reporting must be noticed quickly. Storage must not grow without bound. Several programs that run at the same time must share the data safely.
 
