@@ -23,3 +23,6 @@ logs/
 
 # Measurement results (eval/measure.py), copied into the report by hand
 eval/results/
+
+# Flash backups of the boards (contain the Wi-Fi password)
+*.bin

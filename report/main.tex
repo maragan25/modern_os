@@ -31,11 +31,11 @@
 \author{
 \IEEEauthorblockN{Erin Su Öz}
 \IEEEauthorblockA{Student No.\ 230504010\\
-\TODO{Department, University}}
+Department of Software Engineering, \.Istanbul Atlas University\\Istanbul, T\"urkiye}
 \and
 \IEEEauthorblockN{Ömer Altan Ünal}
 \IEEEauthorblockA{Student No.\ 230504052\\
-\TODO{Department, University}}
+Department of Software Engineering, \.Istanbul Atlas University\\Istanbul, T\"urkiye}
 }
 
 \maketitle
@@ -114,7 +114,7 @@ Fig.~\ref{fig:arch} shows the architecture. All server components run on one PC 
 
 \subsection{Sensor nodes}
 Each node is an ESP32 development board with a DHT11 sensor~\cite{dht11}. The firmware is an Arduino sketch that uses the PubSubClient MQTT library~\cite{pubsubclient}. Every 5\,s it reads the sensor, computes the heat index and publishes a JSON message such as
-\begin{center}\code{\{"temperature":23.0, "humidity":45.0,}\\\code{"heat\_index":22.8\}}\end{center} The board identifies itself as \code{esp32-xxxxxx}, built from the last three bytes of its MAC address. No per-board configuration is needed, so the same binary can be flashed to every board. An optional fixed name can be set in a configuration header, together with the Wi-Fi credentials and the broker address.
+\begin{center}\code{\{"temperature":23.0, "humidity":45.0,}\\\code{"heat\_index":22.8\}}\end{center} The board identifies itself as \code{esp32-xxxxxx}, built from the last three bytes of its MAC address. No per-board configuration is needed, so the same binary can be flashed to every board. An optional fixed name can be set in a configuration header, together with the Wi-Fi credentials and the broker address. In our deployment each board carries the code of its room as its name (for example \code{A07-27}).
 
 \subsection{Topics}
 Table~\ref{tab:topics} lists the topics. Each board has its own topic subtree, so a consumer can follow every board with the wildcard \code{sensors/+/data}, or a single board by its id.
@@ -199,7 +199,7 @@ The firmware has about 300 lines of code, \code{subscriber.py} about 150, \code{
 \section{Evaluation}\label{sec:eval}
 
 \subsection{Setup and method}
-We deployed \TODO{N} boards (\TODO{board models}) in \TODO{rooms} for \TODO{duration}. The server ran on \TODO{CPU, RAM, operating system} with Mosquitto \TODO{version} and PostgreSQL \TODO{version}, connected to the boards over \TODO{Wi-Fi network}.
+We deployed two boards (ESP32 DevKit V1 and \TODO{model of the second board}) in rooms A07-02C and A07-27 for \TODO{duration}. The server ran on \TODO{CPU, RAM, operating system} with Mosquitto \TODO{version} and PostgreSQL \TODO{version}, connected to the boards over \TODO{Wi-Fi network}.
 
 All measurements were taken with \code{eval/measure.py}, which is included in the repository. The tool only observes: it subscribes to the broker and reads from the database, but never writes to either. The boards' clocks are not synchronised with the PC, so the delay from a board to the broker cannot be measured directly. Every time in this section is therefore measured on the PC, from message arrival times. The tool has three modes:
 \begin{itemize}
@@ -209,7 +209,7 @@ All measurements were taken with \code{eval/measure.py}, which is included in th
 \end{itemize}
 
 \subsection{Reliability of delivery}
-For each board, the delivery ratio is the number of readings received while the board was online, divided by the number expected at one reading every 5\,s. Table~\ref{tab:delivery} gives the results.
+For each board, the delivery ratio is the number of readings received while the board was online, divided by the number expected at one reading every 5\,s. A \emph{gap} is an interval of more than 10\,s between two readings, for example when a board is unplugged or loses Wi-Fi. Gaps are counted and reported separately, and their duration is not part of the expected number. The ratio therefore measures individual lost readings, and the gap column shows longer outages. Table~\ref{tab:delivery} gives the results.
 
 \begin{table}[t]
 \centering
@@ -219,8 +219,8 @@ For each board, the delivery ratio is the number of readings received while the 
 \toprule
 Board & Readings & Median interval & Gaps & Delivery \\
 \midrule
-\TODO{esp32-xxxxxx} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
-\TODO{esp32-xxxxxx} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
+\code{A07-02C} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
+\code{A07-27} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -230,7 +230,7 @@ Board & Readings & Median interval & Gaps & Delivery \\
 Readings are published with QoS~0, so a message that is lost on the way is not repeated. On a local network with good signal strength, losses are rare and have little effect, because the next reading follows 5\,s later. QoS~1 would add an acknowledgement for every message, and the PubSubClient library does not support it for publishing.
 
 \subsection{Latency}
-The \emph{save round trip} is the time from the arrival of a reading at the broker to the arrival of the matching \code{saved} message. It covers the delivery to the subscriber, JSON parsing, the database insert and the publication of the confirmation. The \emph{offline detection time} is the time from the last reading of a board to the \code{offline} will. We measured it by unplugging a board during the live run, \TODO{k} times. The expected value is the keep-alive timeout of 7.5\,s, plus up to one reading interval, depending on when in the interval the power was cut.
+The \emph{save round trip} is the time from the arrival of a reading at the broker to the arrival of the matching \code{saved} message. It covers the delivery to the subscriber, JSON parsing, the database insert and the publication of the confirmation. The \emph{offline detection time} is the time from the last reading of a board to the \code{offline} will. We measured it by unplugging a board during the live run, \TODO{k} times. The broker's timer starts at the last packet it received from the board, which is normally the last reading, so the expected value is the keep-alive timeout of 7.5\,s plus a small delay until the broker notices it.
 
 \begin{table}[t]
 \centering
