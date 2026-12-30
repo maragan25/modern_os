@@ -20,3 +20,6 @@ db_settings.py
 
 # start.py output on Linux when tmux is not installed
 logs/
+
+# Measurement results (eval/measure.py), copied into the report by hand
+eval/results/

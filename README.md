@@ -540,3 +540,21 @@ again with another `DEVICE_ID` (step 5).
 - Several boards at once: `WHERE device_id IN ('id-1', 'id-2')`.
 - Windows: use `psql -U postgres -d iot -c "..."` from `C:\Program Files\PostgreSQL\18\bin` (it asks for the
   password), and `mosquitto_pub` from `C:\Program Files\Mosquitto`, with the same SQL and topic.
+
+## Measurements for the report
+
+`eval/measure.py` watches the running system and prints the numbers used in the final report.
+It never writes to the database or publishes to the broker. Run it from the repo folder, with the
+venv active and everything started:
+
+```
+python eval/measure.py live --minutes 60     # readings, gaps, save round trip, offline detection
+python eval/measure.py storage               # database size per day / per week
+python eval/measure.py api --requests 200    # api.py response times
+```
+
+- For many save round-trip samples, start the subscriber with `python subscriber.py --every 0`
+  during the live run (it saves every reading). Restart it normally afterwards.
+- To measure offline detection, unplug one board during the live run and plug it back in.
+- CPU and memory of subscriber.py and api.py are recorded only if `pip install psutil` was done.
+- Results are saved to `eval/results/` (not committed).
