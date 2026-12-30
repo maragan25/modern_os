@@ -1,0 +1,315 @@
+% Erin Su Öz 230504010
+% Ömer Altan Ünal 230504052
+%
+% Final report, Modern Operating Systems. Upload this folder (main.tex, refs.bib, figures/) to
+% Overleaf; the IEEEtran class is built in there. Compiler: pdfLaTeX.
+% Every value in red, written \TODO{...}, still has to be filled in: run eval/measure.py on the PC
+% (see the README) and copy the printed numbers. When nothing red is left, the \TODO command can stay.
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\TODO}[1]{\textcolor{red}{[#1]}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\begin{document}
+
+\title{A Publish/Subscribe Room-Climate Monitoring System with ESP32 Sensor Nodes: Design, Operating-System Aspects and Evaluation}
+
+\author{
+\IEEEauthorblockN{Erin Su Öz}
+\IEEEauthorblockA{Student No.\ 230504010\\
+\TODO{Department, University}}
+\and
+\IEEEauthorblockN{Ömer Altan Ünal}
+\IEEEauthorblockA{Student No.\ 230504052\\
+\TODO{Department, University}}
+}
+
+\maketitle
+
+\begin{abstract}
+Many rooms on a shared university floor have no way of showing whether they are too warm, too cold or too humid, and nobody notices until people complain. We present a low-cost monitoring system that places an ESP32 microcontroller with a DHT11 sensor in each room. The boards publish a reading every 5\,s over MQTT to a Mosquitto broker. A subscriber process stores the readings in PostgreSQL, keeping one row per board every 100\,s and deleting rows older than seven days. A small HTTP API and a browser dashboard show live values on a 3D plan of the floor. Boards that join the network are listed automatically and are assigned to rooms from the dashboard. We discuss the design from an operating-systems point of view: tasks on FreeRTOS, the broker as an inter-process message queue, threads and connections in the server processes, database constraints used as mutual exclusion, and storage management through downsampling and retention. Measurements on the deployed system show a delivery ratio of \TODO{xx.x}\,\%, a median save round trip of \TODO{x.x}\,ms, offline detection within \TODO{x.x}\,s and a database growth of \TODO{x.xx}\,MB per board per week.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Internet of Things, MQTT, publish/subscribe, ESP32, FreeRTOS, PostgreSQL, indoor climate monitoring
+\end{IEEEkeywords}
+
+% ---------------------------------------------------------------------------------------------
+\section{Introduction}
+
+Indoor temperature and humidity affect comfort and concentration. They also affect energy use: a room that is heated too much wastes energy, and a room that is too humid invites mould. On floor 7A of our faculty building, 24 rooms (offices, labs and meeting rooms) share one heating system. None of them shows its current climate, and none keeps a history that could explain a recurring problem.
+
+Commercial building-management systems solve this, but they are expensive and closed. Microcontrollers such as the ESP32~\cite{espressif_esp32} make a per-room sensor node cost only a few euros. The difficult part is the software around the nodes. Readings from many boards must be collected reliably. A board that stops reporting must be noticed quickly. Storage must not grow without bound. Several programs that run at the same time must share the data safely.
+
+Our system has four parts, connected by MQTT~\cite{mqtt311}: the sensor nodes, a message broker, a storage process, and a web dashboard. Since this report is written for an operating-systems course, we also look at the operating-system concepts behind each part: scheduling and tasks on the microcontroller, inter-process communication, threads and shared resources on the server, and the management of storage over time.
+
+The contributions of this work are:
+\begin{itemize}
+  \item an end-to-end design and open implementation of a room-climate system: firmware, a broker configuration, a storage service, an HTTP API and a dashboard (Section~\ref{sec:design});
+  \item an analysis of the system in terms of operating-system concepts (Section~\ref{sec:os});
+  \item a measurement tool and an evaluation of reliability, latency, failure detection, storage growth and API performance on the deployed system (Section~\ref{sec:eval}).
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------
+\section{Background and Related Work}
+
+\subsection{Publish/subscribe and MQTT}
+In the publish/subscribe paradigm, producers send messages to named topics, and consumers receive the messages of the topics they subscribe to. The two sides never address each other directly. Eugster et al.~\cite{eugster2003pubsub} describe this as decoupling in space (the parties do not know each other), in time (they need not be active at the same moment) and in synchronisation (publishing does not block on consumers). MQTT~\cite{mqtt311} is a lightweight publish/subscribe protocol over TCP. It grew out of work on telemetry and sensor networks~\cite{hunkeler2008mqtts}. It has hierarchical topics with wildcards, three quality-of-service (QoS) levels, \emph{retained} messages that the broker keeps for future subscribers, and a \emph{Last Will and Testament}: a message that the broker publishes when a client disappears without saying goodbye. Mosquitto~\cite{light2017mosquitto} is a widely used open-source MQTT broker. It also accepts MQTT over WebSockets, so a web browser can be a client.
+
+\subsection{Protocols for IoT}
+Surveys of IoT technologies~\cite{alfuqaha2015iot} list MQTT, CoAP, AMQP and HTTP as the main application-layer protocols. Naik~\cite{naik2017choice} compares the four and finds that MQTT has a small message overhead and a low power use, which suits constrained devices that report periodically. Thangavel et al.~\cite{thangavel2014performance} measured MQTT and CoAP through a common middleware. They found that MQTT has a lower delay at low packet loss, while CoAP sends less extra traffic. Luzuriaga et al.~\cite{luzuriaga2015amqp} compared AMQP and MQTT on unstable networks. Our nodes send small periodic messages on a stable local Wi-Fi network, and a browser must receive them live. For this pattern MQTT is a natural choice, and the broker's WebSocket listener removes the need for a separate push server.
+
+\subsection{Thermal comfort}
+ASHRAE Standard~55~\cite{ashrae55} defines the conditions under which most people feel thermally comfortable. The comfort zone depends on clothing, activity and air speed. For offices in normal use, the comfort zone lies at roughly 20--26\,\textdegree C. The standard limits humidity only from above; we use 30--60\,\% relative humidity as a practical range, since drier air irritates the eyes and airways and more humid air favours mould. These two ranges are our comfort thresholds (Section~\ref{sec:impl}). The \emph{heat index} (``feels like'' temperature) combines temperature and humidity. It is computed with the regression of Rothfusz~\cite{rothfusz1990heat} used by the US National Weather Service.
+
+% ---------------------------------------------------------------------------------------------
+\section{System Design}\label{sec:design}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize, x=1cm, y=1cm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=8mm, minimum width=24mm, inner sep=2pt, fill=white},
+  pc/.style={box, fill=black!8},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\scriptsize, align=center, inner sep=1pt, fill=white}]
+  \node[box] (e1) at (-1.9, 0)   {ESP32 + DHT11\\room A07-03};
+  \node[box] (e2) at ( 1.9, 0)   {ESP32 + DHT11\\room A07-12};
+  \node      at (0, 0) {$\cdots$};
+  \node[pc]  (broker) at (0, -1.9)  {Mosquitto broker};
+  \node[pc]  (sub)    at (-1.9, -3.6) {subscriber.py};
+  \node[box] (web)    at ( 1.9, -3.6) {Browser\\dashboard};
+  \node[pc]  (db)     at (-1.9, -5.2) {PostgreSQL};
+  \node[pc]  (api)    at ( 1.9, -5.2) {api.py};
+
+  \draw[arr] ([xshift=-3mm]e1.south) -- node[lbl, left]{data,\\status} ([xshift=-6mm]broker.north);
+  \draw[arr] (e2.south) -- node[lbl, right]{MQTT\\:1883} ([xshift=6mm]broker.north);
+  \draw[arr, dashed] ([xshift=-2mm]broker.north) -- node[lbl, right, pos=0.35]{saved} ([xshift=5mm]e1.south);
+  \draw[arr] ([xshift=-5mm]broker.south) -- node[lbl, above left]{data} ([xshift=2mm]sub.north);
+  \draw[arr, dashed] ([xshift=8mm]sub.north) -- node[lbl, below right, pos=0.3]{saved} ([xshift=-1mm]broker.south);
+  \draw[arr] ([xshift=5mm]broker.south) -- node[lbl, right]{live data\\WebSocket :9001} (web.north);
+  \draw[arr] (sub) -- node[lbl, left]{INSERT} (db);
+  \draw[arr] (web) -- node[lbl, right]{HTTP :8000\\history, rooms} (api);
+  \draw[arr] (api) -- node[lbl, above]{SQL} (db);
+\end{tikzpicture}
+\caption{Architecture. Grey components run on one PC. Solid arrows show the direction of data; dashed arrows are the ``saved'' confirmation that travels back to the board through the broker.}
+\label{fig:arch}
+\end{figure}
+
+Fig.~\ref{fig:arch} shows the architecture. All server components run on one PC on the same network as the boards. The PC may run Windows, Ubuntu or Ubuntu under WSL.
+
+\subsection{Sensor nodes}
+Each node is an ESP32 development board with a DHT11 sensor~\cite{dht11}. The firmware is an Arduino sketch that uses the PubSubClient MQTT library~\cite{pubsubclient}. Every 5\,s it reads the sensor, computes the heat index and publishes a JSON message such as
+\begin{center}\code{\{"temperature":23.0, "humidity":45.0,}\\\code{"heat\_index":22.8\}}\end{center} The board identifies itself as \code{esp32-xxxxxx}, built from the last three bytes of its MAC address. No per-board configuration is needed, so the same binary can be flashed to every board. An optional fixed name can be set in a configuration header, together with the Wi-Fi credentials and the broker address.
+
+\subsection{Topics}
+Table~\ref{tab:topics} lists the topics. Each board has its own topic subtree, so a consumer can follow every board with the wildcard \code{sensors/+/data}, or a single board by its id.
+
+\begin{table}[t]
+\centering
+\caption{MQTT topics used by the system}
+\label{tab:topics}
+\begin{tabular}{@{}llp{30mm}@{}}
+\toprule
+Topic & Publisher & Content \\
+\midrule
+\code{sensors/<id>/data}   & board        & reading every 5\,s, QoS 0 \\
+\code{sensors/<id>/status} & board/broker & \code{online} / \code{offline}, retained \\
+\code{sensors/<id>/saved}  & subscriber   & confirmation after each database insert \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Liveness}
+When a board connects, it registers a Last Will of \code{offline} on its status topic (retained, QoS~1) and then publishes a retained \code{online}. Its MQTT keep-alive interval is 5\,s. If the board loses power or Wi-Fi, the broker hears nothing for 1.5 times the keep-alive interval, which is 7.5\,s~\cite{mqtt311}. The broker then publishes the will, and every dashboard marks the room as offline. Because the status messages are retained, a dashboard opened later learns the current state of each board at once. As a second safeguard, the dashboard also treats a board as offline when it has sent no reading for 30\,s.
+
+\subsection{Storage}
+\code{subscriber.py} subscribes to \code{sensors/+/data} and writes readings to the \code{readings} table. Its columns are the board id, temperature, humidity, heat index and a timestamp set by the database. A reading every 5\,s is more than the history needs, so the subscriber stores at most one reading per board every 100\,s. Later readings in that window are only shown live. After each insert, it publishes \code{saved} to the board, which blinks its LED once. The person who installs a board can therefore see that the whole chain, from the board to the database, works. A second table, \code{devices}, records which board is in which room.
+
+\subsection{API and dashboard}
+\code{api.py} serves the dashboard and three JSON endpoints. \code{GET /api/devices} lists the known boards with their last reading time and room. \code{GET /api/history} returns the averaged readings of one board for the last hour, 24 hours or 7 days, in buckets of 1\,min, 5\,min and 1\,h. \code{POST /api/devices/room} places a board in a room or takes it out. The dashboard is a single HTML page. It connects to the broker over WebSockets for live values and to the API for history and room assignments.
+
+% ---------------------------------------------------------------------------------------------
+\section{Operating-System Perspective}\label{sec:os}
+
+The system is a small distributed system: several processes on two kinds of operating system work together through message passing and a shared database. This section looks at the concepts involved, using the terminology of~\cite{silberschatz2018os}.
+
+\subsection{Tasks on the microcontroller}
+The ESP32 runs FreeRTOS~\cite{barry2016freertos,espidf_freertos}, a preemptive real-time kernel with fixed-priority scheduling. In the Arduino core, \code{setup()} and \code{loop()} do not run on bare metal. They run inside a FreeRTOS task, and the Wi-Fi and TCP/IP stacks run in tasks of their own with higher priority (on the dual-core ESP32, on the other core). This has two consequences for the firmware. First, the loop must never block for long. The MQTT client handles keep-alive pings and incoming messages only when \code{loop()} calls it, and on a single-core board such as the ESP32-C3, a loop that never yields starves the idle task and trips the task watchdog. The sketch therefore never waits in a long \code{delay()}. It checks a \code{millis()} timer to decide when the next reading is due, and while waiting it calls a helper that updates the status LED and sleeps for 10\,ms at a time. Each such short sleep is a blocking call that hands the CPU back to the scheduler, so lower-priority tasks such as the idle task can run. Second, slow operations run asynchronously where possible. When the connection fails, the sketch starts a Wi-Fi scan in the background (\code{WiFi.scanNetworks(true)}) to diagnose the problem, and keeps the LED pattern running meanwhile instead of freezing for several seconds.
+
+\subsection{The broker as an IPC mechanism}
+Within the PC, the broker plays the role of a message queue for inter-process communication between \code{subscriber.py}, the dashboards and, in principle, any future consumer such as an alerting service. As in message-passing IPC, the processes share no memory. They exchange messages through an intermediary that routes and buffers them. The decoupling described in~\cite{eugster2003pubsub} has practical value here. The subscriber can be restarted while boards keep publishing, and dashboards still receive live data. A new consumer needs no change to the boards. Retained messages act like a small piece of shared state that the broker keeps: the last known status of every board. The Last Will is a failure detector based on a timeout. It cannot tell a crashed node from a broken network, which is the usual limit of timeout-based failure detection in an asynchronous system.
+
+\subsection{Threads and connections in the subscriber}
+\code{subscriber.py} has two threads. The main thread runs the Paho~\cite{paho} network loop, which reads from the socket and calls the message handler for each reading. A daemon thread wakes up once a day and deletes readings older than seven days. A database connection holds per-session state, such as the current transaction. If two threads share one connection, their statements interleave and the connection's state becomes inconsistent. The clean-up thread therefore opens its own short-lived connection, so the two threads share no connection. Coordination between the two writers is provided by the database itself: PostgreSQL's multi-version concurrency control lets the \code{DELETE} and concurrent \code{INSERT}s proceed without blocking each other~\cite{postgresdocs}.
+
+The subscriber also keeps the time of each board's last saved reading in memory, using a monotonic clock. Wall-clock time can jump when the PC synchronises its clock, and a monotonic clock cannot. The timestamp is updated only after the insert succeeds, so a failed insert is retried with the next reading instead of leaving a 100\,s hole.
+
+\subsection{Concurrency in the API}
+\code{api.py} uses Python's \code{ThreadingHTTPServer}, which serves each request in a new thread. Several dashboards can therefore load history at the same time without waiting for each other. Each request opens its own database connection, again so that no connection is shared between threads.
+
+Placing boards in rooms raises a classic race condition. Two people might place different boards in the same free room at the same moment. If the server first checked whether the room was free and then wrote the assignment, both checks could succeed before either write, a time-of-check-to-time-of-use (TOCTOU) race. We avoid the race by not checking in the application at all. The \code{room\_id} column has a \code{UNIQUE} constraint, and the assignment is a single upsert statement. The database enforces the constraint atomically, so exactly one of the two requests succeeds, and the other receives HTTP~409 (Conflict) with the name of the board that is already in the room. The constraint thus works as a lock that only exists for the duration of one statement.
+
+\subsection{Process management}
+A start script (\code{start.py}) brings up the whole server side with one command. It checks, in order, the Python packages, the broker address in the firmware configuration, the Mosquitto and PostgreSQL services, their ports, the broker settings and firewall, and the database tables. It offers to start a stopped service (through \code{systemctl} or \code{service} on Linux and WSL, or the Windows service manager), to create or rebuild the tables when they differ from the schema, and finally sends a test message through the broker. Only then does it launch the subscriber and the API as separate processes: in Windows Terminal tabs on Windows, in \code{tmux} windows on Linux, or with their output in log files when \code{tmux} is not installed. A \code{-{}-stop} option stops both again. Each program must start in the right order, and each must find its dependencies: this is the kind of work that an init system such as \code{systemd} does for system services.
+
+\subsection{Storage management}
+Without limits, the \code{readings} table would grow forever. Two mechanisms bound it. The first is downsampling at write time: one row every 100\,s instead of every 5\,s, which divides the number of rows by 20. The second is a retention policy: the daily deletion of rows older than seven days. In steady state, the table therefore holds about $7 \times 86400 / 100 = 6048$ rows per board. Deleted rows leave dead tuples, and PostgreSQL's autovacuum later marks their space as reusable. The table file therefore settles at a stable size instead of shrinking. The index on \code{(device\_id, recorded\_at DESC)} lets a history query read only the rows of one board in time order, so a query reads only the rows it needs, however many boards share the table.
+
+% ---------------------------------------------------------------------------------------------
+\section{Implementation}\label{sec:impl}
+
+The firmware has about 300 lines of code, \code{subscriber.py} about 150, \code{api.py} about 300, the start script about 900 and the dashboard about 1900 lines of HTML, CSS and JavaScript without a framework. The firmware was built with Arduino core for ESP32 version 3.3. It uses 69\,\% of the flash of a classic ESP32 and 75\,\% on an ESP32-C3. The source code is available at \url{https://github.com/maragan25/modern_os}.
+
+\textbf{Feedback on the board.} The on-board LED shows the connection state with distinct patterns, and it blinks once when the database confirms a save. On boards with an RGB LED (ESP32-S3, C3, C6), the colour also shows whether the room is comfortable. A serial console prints the board id, the readings and connection errors.
+
+\textbf{Comfort rules.} A room is \emph{comfortable} when its temperature is within 20--26\,\textdegree C and its relative humidity within 30--60\,\%. It \emph{needs attention} when a value is outside its range, and it is in the \emph{act now} state when the temperature is more than 2\,\textdegree C, or the humidity more than 10 percentage points, outside its range. The dashboard also shows the heat index and the dew point (Magnus approximation).
+
+\textbf{Floor plan and room assignment.} The dashboard draws floor 7A as a 3D plan on an HTML canvas (Fig.~\ref{fig:floor}). Each room is coloured by its comfort state. Rooms can be rotated, viewed from above and selected. A board seen for the first time, either live or in the database, appears in a \emph{New boards} list. The user clicks \emph{Place} and then a free room, and the assignment is stored through the API. It is therefore shared by every dashboard, which reloads the assignments every 30\,s. A placed board can later be moved to another room or taken out of its room. The room view (Fig.~\ref{fig:room}) shows the board id, the current values with their trend, and history charts with the comfort range shaded.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/fig-floorplan.png}
+\caption{Dashboard: 3D plan of floor 7A with the room list and one new board waiting to be placed. \TODO{Screenshot taken with simulated boards; replace with one from the deployment.}}
+\label{fig:floor}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig-room.png}
+\caption{Room view with the assigned board, current values and the 24-hour history from the database. \TODO{Replace with a screenshot from the deployment.}}
+\label{fig:room}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\section{Evaluation}\label{sec:eval}
+
+\subsection{Setup and method}
+We deployed \TODO{N} boards (\TODO{board models}) in \TODO{rooms} for \TODO{duration}. The server ran on \TODO{CPU, RAM, operating system} with Mosquitto \TODO{version} and PostgreSQL \TODO{version}, connected to the boards over \TODO{Wi-Fi network}.
+
+All measurements were taken with \code{eval/measure.py}, which is included in the repository. The tool only observes: it subscribes to the broker and reads from the database, but never writes to either. The boards' clocks are not synchronised with the PC, so the delay from a board to the broker cannot be measured directly. Every time in this section is therefore measured on the PC, from message arrival times. The tool has three modes:
+\begin{itemize}
+  \item \emph{live}: subscribes to all data, status and saved topics for a fixed time. It records the interval between consecutive readings of each board, gaps (more than two intervals without a reading), the delivery ratio, the save round trip and the offline detection time. During this run the subscriber stored every reading (\code{-{}-every 0}), to obtain many round-trip samples.
+  \item \emph{storage}: reads the table and index sizes from PostgreSQL and derives the size per row and the growth per board.
+  \item \emph{api}: sends repeated requests to each endpoint and records the response times.
+\end{itemize}
+
+\subsection{Reliability of delivery}
+For each board, the delivery ratio is the number of readings received while the board was online, divided by the number expected at one reading every 5\,s. Table~\ref{tab:delivery} gives the results.
+
+\begin{table}[t]
+\centering
+\caption{Readings received during a \TODO{60}-minute live run}
+\label{tab:delivery}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Board & Readings & Median interval & Gaps & Delivery \\
+\midrule
+\TODO{esp32-xxxxxx} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
+\TODO{esp32-xxxxxx} & \TODO{} & \TODO{5.00}\,s & \TODO{0} & \TODO{99.9}\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\TODO{One or two sentences interpreting the result: for example, whether gaps happened and whether they matched Wi-Fi reconnects seen on the serial console.}
+
+Readings are published with QoS~0, so a message that is lost on the way is not repeated. On a local network with good signal strength, losses are rare and have little effect, because the next reading follows 5\,s later. QoS~1 would add an acknowledgement for every message, and the PubSubClient library does not support it for publishing.
+
+\subsection{Latency}
+The \emph{save round trip} is the time from the arrival of a reading at the broker to the arrival of the matching \code{saved} message. It covers the delivery to the subscriber, JSON parsing, the database insert and the publication of the confirmation. The \emph{offline detection time} is the time from the last reading of a board to the \code{offline} will. We measured it by unplugging a board during the live run, \TODO{k} times. The expected value is the keep-alive timeout of 7.5\,s, plus up to one reading interval, depending on when in the interval the power was cut.
+
+\begin{table}[t]
+\centering
+\caption{Latency measured on the PC}
+\label{tab:latency}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Measure & $n$ & Median & p95 & Max \\
+\midrule
+Save round trip (ms)         & \TODO{} & \TODO{} & \TODO{} & \TODO{} \\
+Offline detection (s)        & \TODO{} & \TODO{} & \TODO{} & \TODO{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\TODO{Interpretation of Table~\ref{tab:latency}: the round trip is dominated by the database insert; detection agrees (or not) with the 7.5\,s keep-alive timeout.}
+
+\subsection{Storage}
+Table~\ref{tab:storage} shows the number of rows that one board produces in the seven-day retention window at different save intervals, and the resulting size. The size per row includes the table and both indexes. Its measured value was \TODO{xxx}\,bytes. The row counts follow directly from the interval. The 100\,s interval used in the system keeps a week of history for one board in under \TODO{1}\,MB, so even a fully equipped floor of 24 boards needs about \TODO{xx}\,MB.
+
+\begin{table}[t]
+\centering
+\caption{Storage per board for seven days of retention}
+\label{tab:storage}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Save interval & Rows/day & Rows/week & Size/week \\
+\midrule
+5\,s (every reading) & 17\,280 & 120\,960 & \TODO{}\,MB \\
+30\,s                & 2\,880  & 20\,160  & \TODO{}\,MB \\
+\textbf{100\,s (used)} & \textbf{864} & \textbf{6\,048} & \TODO{}\,MB \\
+900\,s               & 96      & 672      & \TODO{}\,MB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{API performance and resource use}
+Table~\ref{tab:api} gives the response times of the API endpoints, measured from the PC itself over \TODO{200} requests each. The 7-day history aggregates the largest number of rows, but it still \TODO{stays below x\,ms} thanks to the index on board and time.
+
+\begin{table}[t]
+\centering
+\caption{API response times over \TODO{200} requests}
+\label{tab:api}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Endpoint & Median (ms) & p95 (ms) & Max (ms) \\
+\midrule
+\code{/api/devices}           & \TODO{} & \TODO{} & \TODO{} \\
+\code{/api/history} (1\,h)    & \TODO{} & \TODO{} & \TODO{} \\
+\code{/api/history} (24\,h)   & \TODO{} & \TODO{} & \TODO{} \\
+\code{/api/history} (7\,d)    & \TODO{} & \TODO{} & \TODO{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+During the live run, \code{subscriber.py} used on average \TODO{x.x}\,\% of one CPU core and \TODO{xx}\,MB of memory, and \code{api.py} used \TODO{x.x}\,\% and \TODO{xx}\,MB. \TODO{Remove this paragraph if psutil was not installed during the run.}
+
+% ---------------------------------------------------------------------------------------------
+\section{Limitations and Future Work}
+
+\textbf{Sensor accuracy.} The DHT11 is cheap but coarse. According to its datasheet~\cite{dht11}, its accuracy is about $\pm 2$\,\textdegree C and $\pm 5$\,\% relative humidity, with a resolution of 1 unit. Readings near a threshold can therefore flip between two states. A DHT22 or SHT31 would give finer readings and needs only small changes to the firmware.
+
+\textbf{Security.} The broker accepts anonymous clients without encryption, and the API checks only the origin of requests that change data. This is acceptable on an isolated lab network but not on a campus network. MQTT user names, passwords and per-topic access rules, TLS for both MQTT and WebSockets, and an authenticated API are the next steps.
+
+\textbf{Single server.} The broker, database and API all run on one PC, which is a single point of failure. Readings published while the broker is down are lost, because the boards do not buffer them.
+
+\textbf{Timestamps.} Rows are timestamped by the database when they are inserted, not by the board when it takes the measurement. With a local network the difference is a few milliseconds. Boards that buffer readings while offline would need their own clock synchronised over NTP.
+
+\textbf{Scope.} The floor plan is drawn by hand for floor 7A only. Supporting more floors would require the plan to be loaded from a file or the database instead of being part of the page.
+
+Future work also includes alerts (for example, a notification when a room stays outside its range for an hour), the use of history to find recurring patterns such as overheated rooms on sunny afternoons, and battery-powered nodes using the ESP32's deep-sleep mode.
+
+% ---------------------------------------------------------------------------------------------
+\section{Conclusion}
+
+We built a complete, low-cost room-climate monitoring system from commodity parts: ESP32 boards with DHT11 sensors, the Mosquitto broker, PostgreSQL and a browser dashboard. Publish/subscribe messaging decouples the parts, so boards, the storage service and dashboards can join, leave and restart independently. The broker's Last Will provides failure detection with little extra code. Downsampling and retention keep the database small and bounded. The system also illustrates several operating-system concepts. The firmware runs as a task under a preemptive kernel and must yield. The broker serves as a message-passing IPC mechanism. The server processes give each thread its own database connection. A database constraint provides mutual exclusion in place of a race-prone check-then-write. Storage is managed through a retention policy. The evaluation shows \TODO{one-sentence summary of the measured results}.
+
+% ---------------------------------------------------------------------------------------------
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
